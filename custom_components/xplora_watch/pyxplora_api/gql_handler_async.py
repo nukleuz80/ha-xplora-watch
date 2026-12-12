@@ -524,6 +524,27 @@ class GQLHandler(HandlerGQL):
 
     ########## SECTION MUTATION start ##########
 
+    async def get_chat_phrases(self, uid: str) -> list[dict[str, Any]] | None:
+        """Read the watch's predefined phrases."""
+        result = await self.runAuthorizedGqlQuery_a(
+            "query Phrases($uid: String!) { phrases(uid: $uid) { id phrase status create } }",
+            {"uid": uid}, "Phrases",
+        )
+        rows = (result.get("data") or {}).get("phrases")
+        return rows if not result.get("errors") and isinstance(rows, list) else None
+
+    async def send_chat_media(self, uid: str, variables: dict[str, Any]) -> str | None:
+        """Submit image or voice through the observed Xplora app operation."""
+        result = await self.runAuthorizedGqlQuery_a(
+            "mutation SendChatMsg($uid: String!, $type: ChatType!, $body: String, "
+            "$format: String, $duration: Int, $fileName: String) { "
+            "sendChatMsg(uid: $uid, type: $type, body: $body, format: $format, "
+            "duration: $duration, fileName: $fileName) }",
+            {**variables, "uid": uid}, "SendChatMsg",
+        )
+        reference = (result.get("data") or {}).get("sendChatMsg")
+        return reference if not result.get("errors") and isinstance(reference, str) and reference else None
+
     async def sendText_a(self, wuid: str, text: str) -> bool:
         # ownUser id
         result = await self.runAuthorizedGqlQuery_a(gm.WATCH_M.get("sendChatTextM", ""), {"uid": wuid, "text": text}, "SendChatText")

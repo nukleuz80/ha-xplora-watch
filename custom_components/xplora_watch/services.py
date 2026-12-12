@@ -28,6 +28,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import target as target_helper
 
+from .chat_actions import CHAT_ACTIONS_KEY, register_chat_actions
 from .config import resolve
 from .const import (
     ATTR_ALARM,
@@ -474,6 +475,8 @@ class _Account:
 async def async_setup_services(hass: HomeAssistant, entry_id: str) -> None:
     """Set up services for Xplora® Watch integration."""
 
+    register_chat_actions(hass)
+
     delete_message_from_app_service = XploraDeleteMessageFromAppService(hass, entry_id)
     shutdown_service = XploraShutdownService(hass, entry_id)
     reboot_service = XploraRebootService(hass, entry_id)
@@ -596,6 +599,7 @@ async def async_setup_services(hass: HomeAssistant, entry_id: str) -> None:
 @callback
 def async_unload_services(hass: HomeAssistant) -> None:
     """Unload Xplora® Watch send_message services."""
+    hass.data.pop(CHAT_ACTIONS_KEY, None)
     hass.services.async_remove(DOMAIN, ATTR_SERVICE_SHUTDOWN)
     hass.services.async_remove(DOMAIN, ATTR_SERVICE_REBOOT)
     hass.services.async_remove(DOMAIN, ATTR_SERVICE_LOGOUT)

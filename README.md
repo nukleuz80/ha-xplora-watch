@@ -85,6 +85,13 @@ The full manual lives in [`docs/`](docs/index.md):
 | [Voice, video & image messages](docs/media.md) | [Dashboard cards](docs/dashboard-cards.md) |
 | [Services reference](docs/services.md) | [Troubleshooting](docs/troubleshooting.md) |
 
+## Xplora chat preview
+
+The v1.6.1-beta.2 preview adds authenticated photo and voice playback to
+the ChatAssistant conversation. ChatAssistant requests each attachment on
+behalf of the signed-in Home Assistant user for the selected watch. AMR voice
+messages are converted to MP3 for browser playback when needed.
+
 ## Getting help
 
 Search [existing issues](https://github.com/distante/ha-xplora-watch/issues) before opening a new

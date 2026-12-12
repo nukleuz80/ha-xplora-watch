@@ -12,6 +12,9 @@
     }
   },
   "exceptions": {
+    "chat_media_invalid": { "message": "Der Chat-Anhang ist ungültig oder zu groß." },
+    "chat_audio_encoder": { "message": "Home Assistant konnte die Aufnahme nicht in AMR-Audio umwandeln." },
+    "chat_api_failed": { "message": "Xplora konnte die Chat-Aktion nicht abschließen." },
     "not_guardian": {
       "message": "Dieses Konto ist nicht der Administrator dieser Uhr und kann daher folgende Aktion nicht ausführen: „{action}“."
     },

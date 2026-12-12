@@ -928,6 +928,12 @@ class PyXploraApi(PyXplora):
         """Delete a silent-time window from a watch."""
         return await self._run_control_action(lambda: self._gql_handler.removeSilentTime_a(silent_id))
 
+    async def get_chat_phrases(self, uid: str) -> list[dict[str, Any]] | None:
+        return await self._gql_handler.get_chat_phrases(uid)
+
+    async def send_chat_media(self, uid: str, variables: dict[str, Any]) -> str | None:
+        return await self._gql_handler.send_chat_media(uid, variables)
+
     async def sendText(self, text: str, wuid: str) -> bool:
         # sender is login User
         return await self._gql_handler.sendText_a(wuid, text)
@@ -1075,6 +1081,11 @@ class PyXploraApi(PyXplora):
         if data.get("fetchChatImage"):
             return cast(str, data.get("fetchChatImage"))
         return None
+
+    async def get_chat_mp3(self, wuid: str, msg_id: str) -> str | None:
+        data = await self._gql_handler.fetchChatMp3_a(wuid, msg_id)
+        body = data.get("fetchChatMp3")
+        return body if isinstance(body, str) else None
 
     async def get_short_video(self, wuid: str, msgId: str) -> str | None:
         data = await self._gql_handler.fetchChatShortVideo_a(wuid, msgId)
