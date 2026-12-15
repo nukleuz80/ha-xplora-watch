@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from custom_components.xplora_watch.const import ATTR_LAST_UPDATE_STATUS, LAST_UPDATE_NO_RESPONSE, LAST_UPDATE_OK
+from custom_components.xplora_watch.const import (
+    ATTR_BATTERY_TIME,
+    ATTR_LAST_UPDATE_STATUS,
+    LAST_UPDATE_NO_RESPONSE,
+    LAST_UPDATE_OK,
+)
 from custom_components.xplora_watch.coordinator import XploraDataUpdateCoordinator
 from tests.xplora_watch.fixtures.graphql_payloads import (
     DEFAULT_WUID,
@@ -122,6 +127,7 @@ async def test_data_loop_non_admin_no_response_is_still_ok(coordinator: XploraDa
     data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
 
     assert data[DEFAULT_WUID][ATTR_LAST_UPDATE_STATUS] == LAST_UPDATE_OK
+    assert data[DEFAULT_WUID]["isOnline"] is True  # no locate rights -> the cloud status stays
 
 
 async def test_data_loop_admin_no_response_records_no_response(coordinator: XploraDataUpdateCoordinator, graphql_operations) -> None:
@@ -137,3 +143,41 @@ async def test_data_loop_admin_no_response_records_no_response(coordinator: Xplo
     data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
 
     assert data[DEFAULT_WUID][ATTR_LAST_UPDATE_STATUS] == LAST_UPDATE_NO_RESPONSE
+
+
+async def test_data_loop_admin_no_response_shows_offline(coordinator: XploraDataUpdateCoordinator, graphql_operations) -> None:
+    """The cloud still says ONLINE, but the watch did not answer -> it is shown offline.
+
+    Real case: the watch ran flat and stayed off for two days while `onlineStatus` kept reporting
+    ONLINE. The last known battery and position stay (they are still the best information).
+    """
+    graphql_operations["deviceList"] = {"data": make_device_list_payload(online_status="ONLINE", battery=3)}
+    graphql_operations["WatchLastLocate"] = {"data": make_watch_last_locate_payload(battery=3)}
+    graphql_operations["askWatchLocate"] = {"data": make_ask_watch_locate_payload(success=False)}
+
+    await coordinator.controller.setDevices([DEFAULT_WUID])
+    coordinator.is_admin[DEFAULT_WUID] = True
+    data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
+
+    assert data[DEFAULT_WUID]["isOnline"] is False
+    assert data[DEFAULT_WUID]["battery"] == 3
+    assert data[DEFAULT_WUID]["lat"] is not None
+
+
+async def test_data_loop_exposes_battery_time(coordinator: XploraDataUpdateCoordinator, graphql_operations) -> None:
+    """`batteryTm` (seconds or milliseconds) becomes an ISO time of the shown battery value."""
+    graphql_operations["WatchLastLocate"] = {"data": make_watch_last_locate_payload(battery=3)}
+    graphql_operations["WatchLastLocate"]["data"]["watchLastLocate"]["batteryTm"] = 1765593000000  # ms
+
+    await coordinator.controller.setDevices([DEFAULT_WUID])
+    data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
+
+    assert data[DEFAULT_WUID][ATTR_BATTERY_TIME] == "2025-12-13T02:30:00+00:00"
+
+
+async def test_data_loop_battery_time_unknown_without_battery_tm(coordinator: XploraDataUpdateCoordinator) -> None:
+    """Without `batteryTm` the time stays unknown instead of pretending the value is fresh."""
+    await coordinator.controller.setDevices([DEFAULT_WUID])
+    data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
+
+    assert data[DEFAULT_WUID][ATTR_BATTERY_TIME] is None

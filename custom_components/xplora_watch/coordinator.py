@@ -24,6 +24,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .config import ResolvedOptions, resolve, resolve_language
 from .const import (
     API_KEY_MAPBOX,
+    ATTR_BATTERY_TIME,
     ATTR_HISTORY_ADDR,
     ATTR_HISTORY_CITY,
     ATTR_HISTORY_LAT,
@@ -124,6 +125,7 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
     last_track_time: str | None = None
     unread_msg: int = -1
     battery: int = -1
+    battery_time: str | None = None
     is_charging: bool = False
     is_safezone: bool = False
     safe_zone_label: str = ""
@@ -1018,6 +1020,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
             # `setDevices()` already made (see ISSUE-12), overlaid with the fresh fix above.
             self.unread_msg = self.device.get("unreadChatMessageCount", -1)
             self.battery = self.device.get("watch_battery", -1)
+            battery_ms = self._to_epoch_ms(self.device.get("watch_battery_tm"))
+            self.battery_time = self._fix_time_iso(battery_ms // 1000) if battery_ms else None
             self.is_charging = self.device.get("watch_charging", False)
             self.get_location()
 
@@ -1053,6 +1057,12 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
             else:
                 update_status = LAST_UPDATE_OK
             watch_data[wuid][ATTR_LAST_UPDATE_STATUS] = update_status
+            # The cloud's `onlineStatus` keeps saying ONLINE for a while after the watch powered
+            # off or ran flat. A primary guardian's `askWatchLocate` going unanswered is the
+            # watch's own answer, so it wins: show the watch as offline. Position and battery
+            # keep their last known values (with their timestamps) -- only the state changes.
+            if update_status == LAST_UPDATE_NO_RESPONSE:
+                watch_data[wuid]["isOnline"] = False
             watch_data[wuid][ATTR_LAST_UPDATE_TIME] = datetime.now().isoformat()
             # Debug trace of the update verdict (kept at DEBUG, not WARNING: a watch being briefly
             # out of reach is a normal, frequent outcome -- warning on every no_response would spam
@@ -1131,6 +1141,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         watch_last_location = fresh.get("watch_last_location") or {}
         if fresh.get("watch_battery") is not None:
             self.device["watch_battery"] = fresh["watch_battery"]
+            if fresh.get("watch_battery_tm") is not None:
+                self.device["watch_battery_tm"] = fresh["watch_battery_tm"]
         self.device["watch_charging"] = fresh.get("watch_charging", self.device.get("watch_charging", False))
         for key in (
             ATTR_TRACKER_LAT,
@@ -1615,6 +1627,7 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
             wuid: {
                 "unreadMsg": self.unread_msg,
                 ATTR_BATTERY: self.battery if self.battery != -1 else None,
+                ATTR_BATTERY_TIME: self.battery_time if self.battery != -1 else None,
                 "isCharging": self.is_charging if self.battery != -1 else None,
                 "isOnline": self.is_online,
                 "isSafezone": self.is_safezone,

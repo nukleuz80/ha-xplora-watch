@@ -16,12 +16,14 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.xplora_watch.button import BUTTON_TYPES, XploraButton
 from custom_components.xplora_watch.const import (
+    ATTR_BATTERY_TIME,
     ATTR_LAST_UPDATE_STATUS,
     ATTR_LAST_UPDATE_TIME,
     BUTTON_UPDATE,
     LAST_UPDATE_ERROR,
     LAST_UPDATE_NO_RESPONSE,
     LAST_UPDATE_OK,
+    SENSOR_BATTERY,
     SENSOR_LAST_UPDATE,
 )
 from custom_components.xplora_watch.coordinator import XploraDataUpdateCoordinator
@@ -72,3 +74,15 @@ async def test_update_button_failure_records_error(
 
     assert coordinator_with_data.data[DEFAULT_WUID][ATTR_LAST_UPDATE_STATUS] == LAST_UPDATE_ERROR
     assert coordinator_with_data.data[DEFAULT_WUID][ATTR_LAST_UPDATE_TIME]
+
+
+async def test_battery_sensor_exposes_battery_time(
+    hass: HomeAssistant, mock_config_entry_phone: MockConfigEntry, coordinator_with_data: XploraDataUpdateCoordinator
+) -> None:
+    """The battery sensor carries the time of its reading, so a stale value can be told apart."""
+    ward = coordinator_with_data.controller.watchs[0]["ward"]
+    sensor = XploraSensor(mock_config_entry_phone, coordinator_with_data, ward, DEFAULT_WUID, _sensor_desc(SENSOR_BATTERY))
+    sensor.hass = hass
+    coordinator_with_data.data[DEFAULT_WUID][ATTR_BATTERY_TIME] = "2026-12-13T02:30:00+00:00"
+
+    assert sensor.extra_state_attributes[ATTR_BATTERY_TIME] == "2026-12-13T02:30:00+00:00"

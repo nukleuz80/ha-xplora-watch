@@ -401,6 +401,7 @@ class PyXploraApi(PyXplora):
         self.device[wuid] = {
             "getWatchAlarm": watch_alarm,
             "watch_battery": status.get("battery", -1),
+            "watch_battery_tm": status.get("batteryTm"),
             "watch_charging": location.get("isCharging", False),
             "locateType": location.get("locateType", LocationType.UNKNOWN.value),
             # Raw fix timestamp (epoch seconds). The coordinator turns this into the shown fix time
@@ -540,6 +541,7 @@ class PyXploraApi(PyXplora):
                     "isInSafeZone": _is_in_safe_zone,
                     "safeZoneLabel": _safe_zone_label,
                     "watch_battery": _watch_battery,
+                    "watch_battery_tm": _watch_last_locate.get("batteryTm"),
                     "watch_charging": _watch_charging,
                     "watch_last_location": _watch_last_locate,
                 }

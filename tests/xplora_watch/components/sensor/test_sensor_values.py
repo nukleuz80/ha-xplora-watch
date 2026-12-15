@@ -159,5 +159,7 @@ async def test_extra_state_attributes_other_types_add_user(
     assert attributes == {
         CONF_REFRESH_ON_CARD_RENDER: False,
         ATTR_XPLORA_ROLE: SENSOR_BATTERY,
+        # The battery reading's own time (unknown in the default fixtures: no batteryTm).
+        "battery_time": None,
         "user": coordinator_with_data.controller.getUserName(),
     }

@@ -247,6 +247,9 @@ GUARDIAN_ONLY_KEYS: Final[frozenset[str]] = frozenset(
 # time advances, so "no advance" == the watch never reported.
 ATTR_LAST_UPDATE_STATUS: Final = "last_update_status"  # key inside coordinator data[wuid]
 ATTR_LAST_UPDATE_TIME: Final = "last_update_time"
+# When the watch measured the battery level the battery sensor shows (ISO-8601 UTC). The cloud
+# keeps the last value after the watch powers off, so this tells a fresh reading from a stale one.
+ATTR_BATTERY_TIME: Final = "battery_time"
 LAST_UPDATE_OK: Final = "ok"
 LAST_UPDATE_NO_RESPONSE: Final = "no_response"
 LAST_UPDATE_ERROR: Final = "error"

@@ -21,6 +21,7 @@ from homeassistant.helpers.typing import StateType
 
 from .const import (
     ATTR_ALARM,
+    ATTR_BATTERY_TIME,
     ATTR_CALL_DIRECTION,
     ATTR_CALL_DURATION,
     ATTR_CALL_MISSED,
@@ -293,6 +294,12 @@ class XploraSensor(XploraBaseEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return state attributes that should be added to SENSOR_STATE."""
         data = super().extra_state_attributes or {}
+        if self.entity_description.key == SENSOR_BATTERY:
+            return dict(
+                data,
+                **{ATTR_BATTERY_TIME: self.coordinator.data[self.watch_uid].get(ATTR_BATTERY_TIME)},
+                user=self.coordinator.controller.getUserName(),
+            )
         if self.entity_description.key == SENSOR_LAST_UPDATE:
             return dict(
                 data,
