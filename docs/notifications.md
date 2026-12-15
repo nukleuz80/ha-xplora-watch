@@ -93,9 +93,8 @@ action:
 (`on`/`off`); `xplora_watch_low_power` carries `battery`. Every event also carries the watch's
 `device_id`, so you can trigger on the device directly.
 
-`xplora_watch_safezone` carries `state` (`arrive`/`leave`), `lat`/`lng`, `radius`, `address`,
-`poi`, `text` and `battery`. Which of these holds the safe zone's **name** has not been confirmed
-against a real feed entry yet; `poi` is the best candidate. Example — notify on arrive and leave:
+`xplora_watch_safezone` carries `state` (`arrive`/`leave`), `zone` (the safe zone's name),
+`zone_id`, `lat`/`lng`, `radius`, `address`, `poi`, `text` and `battery`. Example — notify on arrive and leave:
 
 ```yaml
 alias: Notify on safe-zone changes
@@ -107,7 +106,7 @@ action:
     data:
       message: >-
         {{ 'Arrived at' if trigger.event.data.state == 'arrive' else 'Left' }}
-        {{ trigger.event.data.poi or trigger.event.data.address or 'a safe zone' }}
+        {{ trigger.event.data.zone or trigger.event.data.address or 'a safe zone' }}
 ```
 
 > [!TIP]
