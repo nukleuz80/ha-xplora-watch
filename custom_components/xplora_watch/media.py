@@ -77,6 +77,27 @@ class XploraMediaView(HomeAssistantView):
         return web.FileResponse(path, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
+def _remove_message_media(hass: HomeAssistant, msg_id: str) -> int:
+    removed = 0
+    for directory, extension in _MEDIA_KINDS.values():
+        path = cached_media_file(hass, directory, f"{msg_id}.{extension}")
+        if path is None:
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError as err:
+            _LOGGER.warning("Could not remove cached media %s: %s", path.name, err)
+    return removed
+
+
+async def async_remove_message_media(hass: HomeAssistant, msg_id: str) -> int:
+    """Delete every cached attachment of a message (image, voice, video and its thumbnail)."""
+    if not MEDIA_ID.fullmatch(msg_id):
+        return 0
+    return await hass.async_add_executor_job(_remove_message_media, hass, msg_id)
+
+
 async def async_prepare_media(hass: HomeAssistant, known_wuids: Collection[str]) -> None:
     """Create the cache and migrate legacy files, serializing concurrent entry setups."""
     lock = hass.data.setdefault(_MIGRATION_LOCK, asyncio.Lock())

@@ -34,10 +34,8 @@ async def test_unload_entry_success_pops_coordinator_and_unloads_services(
     mock_unload.assert_awaited_once_with(mock_config_entry_phone, expected_platforms)
 
 
-async def test_unload_entry_failure_keeps_coordinator_but_still_unloads_services(
-    hass, mock_config_entry_phone: MockConfigEntry, coordinator
-) -> None:
-    """unload_ok=False keeps the coordinator stored, but async_unload_services is still called unconditionally."""
+async def test_unload_entry_failure_keeps_coordinator_and_services(hass, mock_config_entry_phone: MockConfigEntry, coordinator) -> None:
+    """unload_ok=False keeps the coordinator stored and leaves the services registered."""
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][mock_config_entry_phone.entry_id] = coordinator
 
@@ -49,7 +47,8 @@ async def test_unload_entry_failure_keeps_coordinator_but_still_unloads_services
 
     assert result is False
     assert hass.data[DOMAIN][mock_config_entry_phone.entry_id] is coordinator
-    mock_unload_services.assert_called_once_with(hass)
+    # The entry is still loaded, so its services must stay registered (fork: per-account unload).
+    mock_unload_services.assert_not_called()
 
 
 async def test_unload_entry_does_not_log_out(

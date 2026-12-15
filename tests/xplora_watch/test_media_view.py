@@ -99,3 +99,19 @@ async def test_media_rejects_symlink(media_cache: Path, hass_client: ClientSessi
     client = await hass_client()
     async with client.get(f"{_MEDIA_URL}/image/photo.jpeg") as response:
         assert response.status == 404
+
+
+async def test_remove_message_media_deletes_every_attachment(hass: HomeAssistant, media_cache: Path) -> None:
+    from custom_components.xplora_watch.media import async_remove_message_media
+
+    files = [media_cache / name for name in ("image/m1.jpeg", "voice/m1.mp3", "video/m1.mp4", "video/thumb/m1.jpeg")]
+    keep = media_cache / "image/m2.jpeg"
+    for path in [*files, keep]:
+        path.write_bytes(b"x")
+
+    assert await async_remove_message_media(hass, "m1") == 4
+    assert not any(path.exists() for path in files)
+    assert keep.exists()
+    assert await async_remove_message_media(hass, "m1") == 0
+    assert await async_remove_message_media(hass, "../m2") == 0
+    assert keep.exists()

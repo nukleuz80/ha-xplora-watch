@@ -77,7 +77,7 @@ from .helper import (
     weekdays_to_week_repeat,
 )
 from .log import Log
-from .media import MEDIA_ID
+from .media import MEDIA_ID, async_remove_message_media
 from .pyxplora_api.exception_classes import AuthError, RateLimitError
 from .pyxplora_api.exception_classes import ConnectionError as XploraConnectionError
 from .pyxplora_api.pyxplora_api_async import FetchError
@@ -228,7 +228,9 @@ def _resolve_device(hass: HomeAssistant, device_id: str) -> tuple[str, XploraDat
     device = registry.async_get(device_id)
     if device is None:
         return None
-    for entry_id in device.config_entries:
+    # HA 2026.x: a device belongs to one entry (config_entry_id); config_entries is deprecated.
+    single_entry = getattr(device, "config_entry_id", None)
+    for entry_id in [single_entry] if single_entry else device.config_entries:
         coordinator: XploraDataUpdateCoordinator | None = hass.data.get(DOMAIN, {}).get(entry_id)
         if coordinator is None or getattr(coordinator, "controller", None) is None:
             continue
@@ -855,6 +857,9 @@ class XploraDeleteMessageFromAppService(XploraService):
                 )
                 if result is False:
                     account.log.error("Message cannot deleted!")
+                else:
+                    # Don't keep attachments of a deleted message in the media cache.
+                    await async_remove_message_media(self._hass, msg_id)
 
         await self._fan_out(data, ATTR_SERVICE_DELETE_MSG, body)
 

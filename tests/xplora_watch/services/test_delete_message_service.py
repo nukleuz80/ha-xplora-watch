@@ -55,3 +55,29 @@ async def test_delete_failure_logs_error_and_raises_watch_offline(
 
     assert err.value.translation_key == "watch_offline"
     assert "Message cannot deleted" in caplog.text
+
+
+async def test_delete_removes_cached_media_only_on_success(
+    hass: HomeAssistant,
+    coordinator: XploraDataUpdateCoordinator,
+    graphql_operations,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from custom_components.xplora_watch import services
+
+    removed: list[str] = []
+
+    async def fake_remove(_hass: HomeAssistant, msg_id: str) -> int:
+        removed.append(msg_id)
+        return 1
+
+    monkeypatch.setattr(services, "async_remove_message_media", fake_remove)
+    devices = await setup_service_target(hass, coordinator)
+
+    await _delete(hass, devices[DEFAULT_WUID], "msg-1")
+    assert removed == ["msg-1"]
+
+    graphql_operations["DeleteChatMessage"] = {"data": {"deleteMsg": False}}
+    with pytest.raises(ServiceValidationError):
+        await _delete(hass, devices[DEFAULT_WUID], "msg-2")
+    assert removed == ["msg-1"]
