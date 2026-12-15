@@ -109,6 +109,23 @@ _HISTORY_CONSUMERS: tuple[tuple[Platform, str], ...] = ((Platform.SENSOR, f"_{AT
 # Version of the persisted-session storage schema (HA `Store`). Bump if `dump_session`'s shape
 # changes incompatibly; an unreadable/old blob is ignored and the integration just logs in again.
 STORAGE_VERSION = 1
+# History store minor 2 = day buckets requested at midnight. Minor 1 buckets were requested at noon and
+# so hold D 12:00 .. D+1 12:00; they are regrouped by each point's own day on the first load.
+HISTORY_STORAGE_MINOR_VERSION = 2
+# Days the cloud still serves; a migrated bucket inside this window is dropped so it is fetched again.
+HISTORY_REFETCHABLE_DAYS = 3
+
+
+class _HistoryStore(Store):
+    """Location-history store that notes a migration from the noon-bucket layout."""
+
+    migrated_from_noon = False
+
+    async def _async_migrate_func(self, old_major_version: int, old_minor_version: int, old_data: Any) -> Any:
+        if old_major_version == STORAGE_VERSION and old_minor_version < HISTORY_STORAGE_MINOR_VERSION:
+            self.migrated_from_noon = True
+            return old_data
+        raise NotImplementedError
 
 
 class XploraDataUpdateCoordinator(DataUpdateCoordinator):
@@ -187,7 +204,9 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         # city}, ... ]}}` (each bucket sorted ascending by `tm`). TODAY is always re-fetched fresh;
         # past days are immutable and cached. Pruned to `history_retention_days`. Kept in its own
         # store (not the session/functions blobs) so neither of those is reshaped.
-        self._history_store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.history")
+        self._history_store: _HistoryStore = _HistoryStore(
+            hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.history", minor_version=HISTORY_STORAGE_MINOR_VERSION
+        )
         self._loc_history: dict[str, dict[str, list[dict[str, Any]]]] = {}
         # Per-account notification-feed high-water mark (newest emitted entry's create seconds + id),
         # persisted (HA `.storage`) so a restart does not replay the feed backlog as fresh events
@@ -397,10 +416,35 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
                     if isinstance(p, dict) and ATTR_HISTORY_TM in p:
                         days.setdefault(self._day_key_from_ms(p[ATTR_HISTORY_TM], tzinfo), []).append(p)
                 restored[wuid] = days
+        if self._history_store.migrated_from_noon:
+            restored = self._regroup_noon_buckets(restored, tzinfo)
         self._loc_history = restored
         total = sum(len(bucket) for buckets in restored.values() for bucket in buckets.values())
         if total:
             self._log.debug("Restored %d location-history point(s) across %d watch(es)", total, len(restored))
+
+    def _regroup_noon_buckets(
+        self, restored: dict[str, dict[str, list[dict[str, Any]]]], tzinfo: ZoneInfo | None
+    ) -> dict[str, dict[str, list[dict[str, Any]]]]:
+        """Re-sort noon-requested buckets by each point's own day; forget days the cloud still serves.
+
+        A bucket fetched at noon held half of the next day as well, and today's bucket stayed empty
+        once the cloud stopped answering `date=None`. Days still inside the cloud's window are dropped
+        so the next view fetches them whole; older days keep the points they have, deduplicated.
+        """
+        today = datetime.now(tzinfo).date()
+        refetch = {(today - timedelta(days=offset)).isoformat() for offset in range(HISTORY_REFETCHABLE_DAYS + 1)}
+        regrouped: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        for wuid, buckets in restored.items():
+            by_tm = {p[ATTR_HISTORY_TM]: p for bucket in buckets.values() for p in bucket}
+            days: dict[str, list[dict[str, Any]]] = {}
+            for tm in sorted(by_tm):
+                day = self._day_key_from_ms(tm, tzinfo)
+                if day not in refetch:
+                    days.setdefault(day, []).append(by_tm[tm])
+            regrouped[wuid] = days
+        self._log.debug("Location history regrouped by calendar day; recent days will be fetched again")
+        return regrouped
 
     async def _persist_loc_history(self) -> None:
         """Save the in-memory accumulated location history to `.storage`.
@@ -1539,6 +1583,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         # Every day, today included, passes its explicit midnight: since 12.12.2026 the cloud answers
         # `date=None` with an empty list even while the watch is reporting positions.
         date_param = self._day_key_to_date_param(day_key, tzinfo)
+        if date_param is None:
+            raise ValueError(f"invalid history day: {day_key!r}")
         try:
             # Routed through the centralized gate so a single expired token is recovered ONCE here
             # at the source (bounded refresh -> retry) instead of surfacing to every caller
@@ -1551,7 +1597,12 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         except Error as err:
             self._log.debug("location-history fetch failed for ...%s day %s (ignored): %s", wuid[25:], day_key, err)
             return list(cached.get(day_key, []))
-        points = sorted(self._parse_loc_history(raw), key=lambda p: p[ATTR_HISTORY_TM])
+        # Keep only the requested calendar day: on a 23-hour DST day the 24 h window reaches into the
+        # next day, and a silent change of the cloud's `date` semantics must not file points elsewhere.
+        points = sorted(
+            (p for p in self._parse_loc_history(raw) if self._day_key_from_ms(p[ATTR_HISTORY_TM], tzinfo) == day_key),
+            key=lambda p: p[ATTR_HISTORY_TM],
+        )
         # Debug breadcrumb: the line to read when verifying the `date`/`tm` semantics -- it shows the
         # request params and the FIRST raw `tm` (so seconds-vs-ms is obvious). Coordinates are
         # deliberately NOT logged (location is sensitive); only counts/timestamps.
@@ -1586,9 +1637,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
 
     def _all_points(self, wuid: str) -> list[dict[str, Any]]:
         """All retained points for `wuid` across its day buckets, ascending by `tm`."""
-        flat = [p for bucket in self._loc_history.get(wuid, {}).values() for p in bucket]
-        flat.sort(key=lambda p: p[ATTR_HISTORY_TM])
-        return flat
+        by_tm = {p[ATTR_HISTORY_TM]: p for bucket in self._loc_history.get(wuid, {}).values() for p in bucket}
+        return [by_tm[tm] for tm in sorted(by_tm)]
 
     def cached_history_days(self, wuid: str) -> list[str]:
         """Day keys (YYYY-MM-DD) this watch has cached, ascending.
@@ -1623,9 +1673,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         Scheduled via ``async_track_time_change`` at ``AUTO_FETCH_HISTORY_HOUR`` in Home Assistant's
         local time; the day itself (``history_yesterday_key``) is resolved in the watch timezone --
         the same default the manual ``fetch_history`` service uses, so the two agree except when the
-        watch timezone differs sharply from HA's. ``async_fetch_history_day`` already serves an
-        already-cached past day from the Store without a network call (``force=False``), so this is a
-        no-op for days already archived -- no separate pre-check needed.
+        watch timezone differs sharply from HA's. It forces the fetch: the regular poll filled
+        yesterday's bucket only up to its last run before midnight, so the cached bucket is incomplete.
 
         Errors are handled like the ``fetch_history`` service rather than propagating out of the
         timer callback: a refused/expired token (or a transient rate-limit/connection failure) is
@@ -1636,7 +1685,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         try:
             for wuid in self._configured_wuids:
                 self._log.debug("Auto-fetching history for watch %s, day %s", wuid, yesterday)
-                await self.async_fetch_history_day(wuid, yesterday)
+                # force: the poll filled yesterday's bucket only up to its last run before midnight.
+                await self.async_fetch_history_day(wuid, yesterday, force=True)
         except AuthError:
             self._log.warning("Auto-fetch history: Xplora session expired; skipping until the next login")
         except (RateLimitError, XploraConnectionError) as err:

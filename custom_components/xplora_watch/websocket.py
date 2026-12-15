@@ -58,6 +58,9 @@ async def websocket_location_history(hass: HomeAssistant, connection: websocket_
     except AuthError:
         connection.send_error(msg["id"], websocket_api.const.ERR_UNAUTHORIZED, "Xplora session expired; retry after re-authentication")
         return
+    except ValueError:
+        connection.send_error(msg["id"], websocket_api.const.ERR_INVALID_FORMAT, "day must be a valid YYYY-MM-DD date")
+        return
     except (RateLimitError, XploraConnectionError) as err:
         # A 429 is NOT a timeout; keying it as ERR_TIMEOUT could invite a consumer to
         # retry-on-timeout and worsen a ban. ERR_HOME_ASSISTANT_ERROR is the least-wrong code.

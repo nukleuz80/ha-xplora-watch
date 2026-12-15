@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client
@@ -78,7 +79,10 @@ async def test_history_not_fetched_when_disabled(hass: HomeAssistant, coordinato
 async def test_only_today_fetched_on_force_refresh(hass: HomeAssistant, coordinator: XploraDataUpdateCoordinator) -> None:
     """A force refresh fetches only TODAY (one request, today's midnight), stored under today's bucket."""
     _register_history_entity(hass, coordinator._entry, disabled=False)
-    mock = _patch_loc_history(coordinator)
+    # Points from today: the fetch keeps only the requested calendar day.
+    now = int(datetime.now(coordinator._history_tzinfo()).timestamp())
+    base = make_loc_history_payload()["locHistory"]["list"]
+    mock = _patch_loc_history(coordinator, make_loc_history_payload([dict(base[0], tm=now - 60), dict(base[1], tm=now)]))
     data = await coordinator.async_refresh_functions([DEFAULT_WUID])
 
     mock.assert_called_once()
@@ -264,3 +268,52 @@ def test_date_param_is_midnight_of_the_day() -> None:
     tz = ZoneInfo("Europe/Berlin")
     param = XploraDataUpdateCoordinator._day_key_to_date_param("2026-12-14", tz)
     assert param == int(datetime(2026, 12, 14, tzinfo=tz).timestamp())
+
+
+async def test_fetch_drops_points_outside_the_day(hass: HomeAssistant, coordinator: XploraDataUpdateCoordinator) -> None:
+    """Points from another calendar day (old noon window, 23-hour DST day) are not filed under this day."""
+    tz = coordinator._history_tzinfo()
+    day = "2026-12-14"
+    inside = int(datetime(2026, 12, 14, 18, 0, tzinfo=tz).timestamp())
+    next_day = int(datetime(2026, 12, 15, 9, 0, tzinfo=tz).timestamp())
+    base = make_loc_history_payload()["locHistory"]["list"]
+    _patch_loc_history(coordinator, make_loc_history_payload([dict(base[0], tm=inside), dict(base[1], tm=next_day)]))
+
+    points = await coordinator.async_fetch_history_day(DEFAULT_WUID, day, force=True)
+
+    assert [p[ATTR_HISTORY_TM] for p in points] == [inside * 1000]
+
+
+async def test_invalid_day_is_rejected(coordinator: XploraDataUpdateCoordinator) -> None:
+    """An unparsable day never turns into a `date=None` request or a junk bucket."""
+    mock = _patch_loc_history(coordinator)
+    with pytest.raises(ValueError):
+        await coordinator.async_fetch_history_day(DEFAULT_WUID, "abc", force=True)
+    mock.assert_not_called()
+    assert "abc" not in coordinator._loc_history.get(DEFAULT_WUID, {})
+
+
+def test_all_points_deduplicates_across_buckets(coordinator: XploraDataUpdateCoordinator) -> None:
+    """The same point stored in two buckets (old noon layout) is counted once."""
+    point = {ATTR_HISTORY_TM: 1_797_000_000_000, "lat": 1.0, "lng": 2.0}
+    coordinator._loc_history[DEFAULT_WUID] = {"2026-12-14": [point], "2026-12-15": [dict(point)]}
+    assert len(coordinator._all_points(DEFAULT_WUID)) == 1
+
+
+def test_noon_buckets_regrouped_and_recent_days_dropped(coordinator: XploraDataUpdateCoordinator) -> None:
+    """Migrating noon buckets: old points move to their own day; days the cloud still serves are dropped."""
+    tz = coordinator._history_tzinfo()
+    now = datetime.now(tz)
+    old_day = (now - timedelta(days=10)).replace(hour=20, minute=0, second=0, microsecond=0)
+    spill = old_day + timedelta(hours=10)  # next morning, stored in old_day's noon bucket
+    recent = now - timedelta(days=1)
+    bucket_key = old_day.strftime("%Y-%m-%d")
+    restored = {
+        DEFAULT_WUID: {
+            bucket_key: [{ATTR_HISTORY_TM: int(old_day.timestamp() * 1000)}, {ATTR_HISTORY_TM: int(spill.timestamp() * 1000)}],
+            recent.strftime("%Y-%m-%d"): [{ATTR_HISTORY_TM: int(recent.timestamp() * 1000)}],
+        }
+    }
+    result = coordinator._regroup_noon_buckets(restored, tz)[DEFAULT_WUID]
+    assert sorted(result) == [bucket_key, spill.strftime("%Y-%m-%d")]
+    assert recent.strftime("%Y-%m-%d") not in result

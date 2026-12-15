@@ -125,7 +125,7 @@ BASE_REFRESH_FUNCTIONS_SERVICE_SCHEMA = _target_schema()
 BASE_REFRESH_NOTIFICATIONS_SERVICE_SCHEMA = _target_schema()
 # Fetch + cache one past day's location track (default: yesterday). `date` is an optional
 # "YYYY-MM-DD" override; intended to be automated daily so HA archives days beyond the watch's window.
-BASE_FETCH_HISTORY_SERVICE_SCHEMA = _target_schema({vol.Optional(ATTR_SERVICE_DATE): cv.string})
+BASE_FETCH_HISTORY_SERVICE_SCHEMA = _target_schema({vol.Optional(ATTR_SERVICE_DATE): vol.Any(None, "", cv.date)})
 # Alarm / silent-time CRUD. The device target(s) select the watch(es); `start`/`end` are "HH:MM"
 # strings and `weekdays` is a list of canonical day keys (see `WEEKDAY_KEYS`) -- both converted before
 # the call.
@@ -816,7 +816,7 @@ class XploraFetchHistoryService(XploraService):
 
         async def body(account: _Account) -> None:
             coordinator = account.coordinator
-            day_key = (date or "").strip() or coordinator.history_yesterday_key()
+            day_key = date.isoformat() if date else coordinator.history_yesterday_key()
             for watch_id in account.wuids:
                 account.log.debug("fetch location history for %s on %s", watch_id, day_key)
                 # `async_fetch_history_day` recovers a stale token internally, so `recover=False`.
