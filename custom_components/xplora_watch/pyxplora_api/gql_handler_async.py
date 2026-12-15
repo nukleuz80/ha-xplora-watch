@@ -179,6 +179,11 @@ class GQLHandler(HandlerGQL):
         errors = data.get("errors", [])
         if errors:
             self.errors.append({"function": "get_device_list", "errors": errors})
+        # Opt-in look at the undocumented free-form fields (e.g. watch-side settings such as
+        # battery care) without dumping the whole personal payload.
+        if _RAW_LOGGER.isEnabledFor(logging.DEBUG):
+            for item in (data.get("data") or {}).get("deviceList") or []:
+                _RAW_LOGGER.debug("deviceList ...%s extra=%s settings=%s", str(item.get("id", ""))[-4:], item.get("extra"), item.get("settings"))
         return data.get("data", {})
 
     async def askWatchLocate_a(self, wuid: str) -> dict[str, Any]:
