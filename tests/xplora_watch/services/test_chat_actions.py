@@ -83,9 +83,9 @@ async def test_chat_media_reads_cache_and_converts_amr(
     monkeypatch.setattr(chat_actions, "_ffmpeg", transcode)
     hass = SimpleNamespace(
         data={}, config=SimpleNamespace(path=lambda path: str(tmp_path / path)),
-        async_add_executor_job=AsyncMock(side_effect=lambda func, path: func(path)),
+        async_add_executor_job=AsyncMock(side_effect=lambda func, *args: func(*args)),
     )
-    image = tmp_path / "www/image/photo.jpeg"
+    image = tmp_path / "xplora_watch_media/image/photo.jpeg"
     image.parent.mkdir(parents=True)
     image.write_bytes(b"\xff\xd8\xff\x00")
     chat_actions.register_chat_actions(hass)

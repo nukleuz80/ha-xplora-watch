@@ -3349,8 +3349,7 @@ window.customCards.push({
  *
  * Messages are rendered as left/right bubbles (left = from the watch/kid, right = sent from the
  * app/parent), oldest at the top, newest at the bottom (auto-scrolled into view). TEXT shows the
- * text; VOICE / IMAGE / SHORT_VIDEO render the media cached by the integration under
- * `config/www/{voice,image,video}/<msgId>.<ext>` (served at `/local/...`) — these only appear
+ * text; VOICE / IMAGE / SHORT_VIDEO render cached media through signed API URLs. Files only appear
  * after a read/refresh has downloaded them, so the card triggers one automatically when it first
  * opens with no cached messages.
  *
@@ -3373,12 +3372,15 @@ const CHAT_SERVICE = Object.freeze({
   READ: "read_message",
 });
 
-// Media base paths (the integration writes downloaded attachments here, keyed by msgId).
 const MEDIA = Object.freeze({
-  voice: "/local/voice", // <msgId>.mp3
-  image: "/local/image", // <msgId>.jpeg
-  video: "/local/video", // <msgId>.mp4  (+ thumb at /local/video/thumb/<msgId>.jpeg)
+  voice: "/api/xplora_watch/media/voice",
+  image: "/api/xplora_watch/media/image",
+  video: "/api/xplora_watch/media/video",
+  videoThumb: "/api/xplora_watch/media/video_thumb",
 });
+const MEDIA_EXPIRES_S = 3600;
+const MEDIA_RENEW_MS = (MEDIA_EXPIRES_S - 300) * 1000;
+const MEDIA_CACHE_LIMIT = 256;
 
 // Xplora emoticon code -> Unicode glyph. EMOTICON messages usually carry the glyph directly in
 // `data.emoticon_id`; this map is the fallback for payloads that only provide the numeric code.
@@ -3413,6 +3415,8 @@ class XploraWatchChatCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._hass = null;
     this._config = null;
+    this._mediaPaths = new Map();
+    this._mediaRefreshTimer = null;
     this._built = false;
     this._sig = ""; // signature of the rendered message list, to skip needless re-renders
     this._busy = false; // a send is in flight
@@ -3440,11 +3444,14 @@ class XploraWatchChatCard extends HTMLElement {
 
   connectedCallback() {
     document.addEventListener("fullscreenchange", this._onFsChange);
+    this._refreshMedia();
+    this._mediaRefreshTimer = setInterval(() => this._refreshMedia(), 60_000);
   }
 
   disconnectedCallback() {
     document.removeEventListener("fullscreenchange", this._onFsChange);
     window.removeEventListener("keydown", this._onLightboxKey);
+    clearInterval(this._mediaRefreshTimer);
     // Best-effort: don't leave the page stuck in fullscreen if the card is removed while expanded.
     if (this._native && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
   }
@@ -3477,7 +3484,13 @@ class XploraWatchChatCard extends HTMLElement {
   }
 
   set hass(hass) {
+    const previous = this._hass;
     this._hass = hass;
+    // A Home Assistant restart invalidates signed paths before their advertised expiry.
+    if (previous && (previous.connection !== hass.connection || (previous.connected === false && hass.connected))) {
+      this._mediaPaths.clear();
+      this._refreshMedia();
+    }
     if (!this._config) return;
     // Only re-render when the bound sensor changed or the locale changed, so an unrelated entity
     // update on a busy dashboard doesn't rebuild the list. NOTE: use `last_updated`, NOT
@@ -3786,8 +3799,8 @@ class XploraWatchChatCard extends HTMLElement {
     // fresh -- this retries the media, recovering once a previously-missing file gets downloaded.
     const existing = new Map();
     el.querySelectorAll(":scope > [data-key]").forEach((n) => {
-      if (n.querySelector(".media-wrap.broken")) return;
-      existing.set(n.getAttribute("data-key"), n);
+      if (n.querySelector(".media-wrap.broken")) n.remove();
+      else existing.set(n.getAttribute("data-key"), n);
     });
 
     let appended = false;
@@ -3825,14 +3838,11 @@ class XploraWatchChatCard extends HTMLElement {
     tpl.innerHTML = this._bubble(msg).trim();
     const node = tpl.content.firstElementChild;
     node.querySelectorAll(".media-img, .media-audio, .media-video").forEach((m) => {
-      m.addEventListener(
-        "error",
-        () => {
-          const wrap = m.closest(".media-wrap");
-          if (wrap) wrap.classList.add("broken");
-        },
-        { once: true },
-      );
+      const wrap = m.closest(".media-wrap");
+      m.addEventListener("error", () => wrap.classList.add("broken"));
+      if (m.tagName !== "IMG") {
+        m.addEventListener("pause", () => this._updateMedia(wrap));
+      }
     });
     node.querySelectorAll(".video-play-btn").forEach((btn) => {
       btn.addEventListener(
@@ -3842,13 +3852,66 @@ class XploraWatchChatCard extends HTMLElement {
           if (!wrap) return;
           const poster = wrap.querySelector(".video-poster");
           const video = wrap.querySelector(".media-video");
+          if (!video?.hasAttribute("src")) return;
           if (poster) poster.hidden = true;
-          if (video) video.play().catch(() => {});
+          video.play().catch(() => {});
         },
-        { once: true },
       );
     });
+    this._refreshMedia(node);
     return node;
+  }
+
+  _signedMediaPath(path) {
+    const now = Date.now();
+    const cached = this._mediaPaths.get(path);
+    if (cached && cached.renewAt > now) return cached.result;
+
+    const entry = { renewAt: now + MEDIA_RENEW_MS };
+    entry.result = Promise.resolve()
+      .then(() => this._hass.callWS({ type: "auth/sign_path", path, expires: MEDIA_EXPIRES_S }))
+      .then((response) => response.path)
+      .catch(() => {
+        if (this._mediaPaths.get(path) === entry) this._mediaPaths.delete(path);
+      });
+    this._mediaPaths.delete(path);
+    this._mediaPaths.set(path, entry);
+    if (this._mediaPaths.size > MEDIA_CACHE_LIMIT) {
+      this._mediaPaths.delete(this._mediaPaths.keys().next().value);
+    }
+    return entry.result;
+  }
+
+  _refreshMedia(root = this._listEl) {
+    root?.querySelectorAll("[data-media-path]").forEach((wrap) => this._updateMedia(wrap));
+  }
+
+  async _updateMedia(wrap) {
+    if (!this._hass?.callWS || this._hass.connected === false) return;
+    const path = wrap.dataset.mediaPath;
+    const thumbPath = wrap.dataset.thumbPath;
+    const [url, thumb] = await Promise.all([
+      this._signedMediaPath(path),
+      thumbPath && this._signedMediaPath(thumbPath),
+    ]);
+    if (!wrap.isConnected) return;
+
+    const media = wrap.querySelector("img, audio, video");
+    if (!url) {
+      if (!media.hasAttribute("src")) wrap.classList.add("broken");
+      return;
+    }
+    wrap.querySelectorAll(".media-link, .media-download").forEach((link) => (link.href = url));
+    if (thumb) wrap.querySelector(".video-poster").style.backgroundImage = `url(${JSON.stringify(thumb)})`;
+    if (media.getAttribute("src") === url || media.paused === false) return;
+
+    // Keep playback uninterrupted. A paused player resumes at its previous position after renewal.
+    const position = media.currentTime;
+    if (position > 0) {
+      media.addEventListener("loadedmetadata", () => (media.currentTime = position), { once: true });
+    }
+    wrap.classList.remove("broken");
+    media.src = url;
   }
 
   // Pin the list to the newest message. Media (images/videos) load asynchronously and grow the
@@ -4047,41 +4110,37 @@ class XploraWatchChatCard extends HTMLElement {
   }
 
   _media(msg) {
-    const id = msg && msg.msgId;
-    if (!id) return "";
-    const eid = this._esc(id);
+    const id = msg?.msgId;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(id)) return "";
     switch (msg.type) {
       case "IMAGE": {
-        const url = `${MEDIA.image}/${eid}.jpeg`;
-        return `<div class="media-wrap">
-                  <a class="media-link" href="${url}" target="_blank" rel="noopener">
-                    <img class="media-img" src="${url}" alt="Image" loading="lazy" />
+        const filename = `${id}.jpeg`;
+        return `<div class="media-wrap" data-media-path="${MEDIA.image}/${filename}">
+                  <a class="media-link" target="_blank" rel="noopener">
+                    <img class="media-img" alt="Image" loading="lazy" />
                   </a>
-                  ${this._downloadBtn(url, `${eid}.jpeg`)}
+                  ${this._downloadBtn(filename)}
                   ${this._mediaFallback("IMAGE")}
                 </div>`;
       }
       case "VOICE": {
-        const url = `${MEDIA.voice}/${eid}.mp3`;
-        return `<div class="media-wrap media-wrap-audio">
-                  <audio class="media-audio" controls preload="metadata" src="${url}"></audio>
-                  ${this._downloadBtn(url, `${eid}.mp3`)}
+        const filename = `${id}.mp3`;
+        return `<div class="media-wrap media-wrap-audio" data-media-path="${MEDIA.voice}/${filename}">
+                  <audio class="media-audio" controls preload="metadata"></audio>
+                  ${this._downloadBtn(filename)}
                   ${this._mediaFallback("VOICE")}
                 </div>`;
       }
       case "SHORT_VIDEO": {
-        const url = `${MEDIA.video}/${eid}.mp4`;
-        const thumb = `${MEDIA.video}/thumb/${eid}.jpeg`;
-        return `<div class="media-wrap">
-                  <video class="media-video" preload="none" controls>
-                    <source src="${url}" type="video/mp4" />
-                  </video>
-                  <div class="video-poster" style="background-image:url('${thumb}')">
+        const filename = `${id}.mp4`;
+        return `<div class="media-wrap" data-media-path="${MEDIA.video}/${filename}" data-thumb-path="${MEDIA.videoThumb}/${id}.jpeg">
+                  <video class="media-video" preload="none" controls></video>
+                  <div class="video-poster">
                     <button class="video-play-btn" type="button" aria-label="Play video">
                       <ha-icon icon="mdi:play-circle-outline"></ha-icon>
                     </button>
                   </div>
-                  ${this._downloadBtn(url, `${eid}.mp4`)}
+                  ${this._downloadBtn(filename)}
                   ${this._mediaFallback("SHORT_VIDEO")}
                 </div>`;
       }
@@ -4097,10 +4156,9 @@ class XploraWatchChatCard extends HTMLElement {
     return `<div class="media-broken"><ha-icon icon="${this._typeIcon(type)}"></ha-icon>${this._esc(this._typeName(type))} unavailable</div>`;
   }
 
-  // A small overlay/inline download link. Media lives under /local/... (same-origin), so the
-  // browser's `download` attribute saves the file directly instead of navigating to it.
-  _downloadBtn(url, filename) {
-    return `<a class="media-download" href="${url}" download="${this._esc(filename)}" title="Download" aria-label="Download">
+  // The signed URL is same-origin, so the browser's `download` attribute saves the file directly.
+  _downloadBtn(filename) {
+    return `<a class="media-download" download="${this._esc(filename)}" title="Download" aria-label="Download">
               <ha-icon icon="mdi:download"></ha-icon>
             </a>`;
   }

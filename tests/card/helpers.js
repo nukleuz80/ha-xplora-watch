@@ -23,7 +23,7 @@ export function chat(msgId, { type = "TEXT", sender = "watch1", text = "", emoti
 
 // A minimal `hass` exposing one message sensor. `lastUpdated` drives the card's re-render guard;
 // `state` deliberately stays constant so tests prove attribute-only updates still re-render.
-export function makeHass(messages, { lastUpdated = "2026-06-27T10:00:00Z", locale = "en", callService } = {}) {
+export function makeHass(messages, { lastUpdated = "2026-06-27T10:00:00Z", locale = "en", callService, callWS } = {}) {
   return {
     states: {
       [MESSAGE_ENTITY]: {
@@ -42,6 +42,7 @@ export function makeHass(messages, { lastUpdated = "2026-06-27T10:00:00Z", local
     },
     locale: { language: locale },
     callService: callService || (async () => {}),
+    callWS,
   };
 }
 

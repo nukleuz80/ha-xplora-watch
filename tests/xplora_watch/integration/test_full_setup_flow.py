@@ -21,7 +21,7 @@ from ..fixtures.graphql_payloads import make_device_list_payload
 
 
 def _patch_fs_helpers():
-    return patch("custom_components.xplora_watch.create_www_directory", new=AsyncMock())
+    return patch("custom_components.xplora_watch.async_prepare_media", new=AsyncMock())
 
 
 async def test_full_setup_creates_entities_for_every_platform(

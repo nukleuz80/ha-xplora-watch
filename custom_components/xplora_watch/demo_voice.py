@@ -3,7 +3,7 @@
 `DemoPyXploraApi.get_chat_voice` returns this clip (base64-encoded, exactly as the real API
 delivers voice data) so that reading the demo watch's chat exercises the real AMR->mp3 ffmpeg
 conversion path -- no live Xplora account required. The clip is a short, non-sensitive test
-recording; it is decoded, written to `config/www/voice/<msgId>.amr`, transcoded to mp3 by
+recording; it is decoded, written to `config/xplora_watch_media/voice/<msgId>.amr`, transcoded to mp3 by
 Home Assistant's ffmpeg binary, then cleaned up (see helper.encoded_base64_string_to_mp3_file).
 """
 

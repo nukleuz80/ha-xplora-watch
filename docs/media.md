@@ -1,6 +1,9 @@
 # Voice, video & image messages
 
-All voice messages, videos and images are stored in `config/www/{voice|video|image|}`.
+Voice messages, videos, thumbnails, chat images and watch profile pictures are cached under
+`config/xplora_watch_media/{voice,video,video/thumb,image}`. Home Assistant requires authentication
+for `/api/xplora_watch/media/…`, and the dashboard uses signed URLs for playback and downloads.
+On setup, the integration moves recognized Xplora media from the old `config/www` directories.
 
 - The voice message will be downloaded as amr and converted to mp3.
   - This conversion uses **ffmpeg**, run via Home Assistant's built-in `ffmpeg` integration. Most
@@ -13,7 +16,7 @@ All voice messages, videos and images are stored in `config/www/{voice|video|ima
 - Images as jpeg
 
 **Each attachment is downloaded only once.** Before fetching a voice/image/video from Xplora, the
-integration checks for the already-cached file under `config/www/…` and skips the (rate-limited)
+integration checks for the already-cached file under `config/xplora_watch_media/…` and skips the (rate-limited)
 remote download if it's there. Re-reading a chat thread — whether from the card's refresh button,
 a service call, or render-on-refresh — re-downloads nothing you already have. (A video is only
 treated as cached once *both* the mp4 and its thumbnail are present.)
