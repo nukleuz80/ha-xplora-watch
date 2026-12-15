@@ -289,7 +289,7 @@ async def test_demo_entry_sets_up_network_free_and_creates_its_watch_device(hass
     """
     entry = _demo_entry(hass, email, wuid)
 
-    with patch("custom_components.xplora_watch.create_www_directory", new=AsyncMock()):
+    with patch("custom_components.xplora_watch.async_prepare_media", new=AsyncMock()):
         result = await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 

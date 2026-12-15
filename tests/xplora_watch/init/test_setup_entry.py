@@ -14,7 +14,7 @@ from tests.xplora_watch.fixtures.graphql_payloads import DEFAULT_USER_ID, make_d
 
 def _patch_fs_helpers():
     """Patch the filesystem helper imported by reference into __init__.py."""
-    return patch("custom_components.xplora_watch.create_www_directory", new=AsyncMock())
+    return patch("custom_components.xplora_watch.async_prepare_media", new=AsyncMock())
 
 
 async def test_setup_entry_happy_path(hass, mock_config_entry_phone: MockConfigEntry, mock_graphql, mock_geocoding_openstreetmap) -> None:

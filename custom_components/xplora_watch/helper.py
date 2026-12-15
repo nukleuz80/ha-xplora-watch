@@ -6,6 +6,7 @@ import asyncio
 import base64
 import logging
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -17,7 +18,6 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
     DATA_FRONTEND_REGISTERED,
-    DATA_MEDIA_PATHS_REGISTERED,
     DAYS,
     DEFAULT_LANGUAGE,
     DOMAIN,
@@ -26,6 +26,7 @@ from .const import (
     HOME,
     WEEKDAY_KEYS,
 )
+from .media import MEDIA_ID, cached_media_file, safe_media_path
 
 if TYPE_CHECKING:
     from .pyxplora_api.pyxplora_api_async import PyXploraApi
@@ -216,33 +217,24 @@ def is_distance_in_radius(home_lat_lng: tuple[float, float], lat_lng: tuple[floa
     return False
 
 
-def chat_media_cached(hass: HomeAssistant, file_name: str, file_type: str, file_dir: str) -> bool:
-    """Whether a downloaded chat attachment already exists locally.
-
-    Mirrors the `www/{file_dir}/{file_name}.{file_type}` path scheme used by
-    :func:`encoded_base64_string_to_file` / :func:`encoded_base64_string_to_mp3_file`. Lets the
-    read-message service skip the (rate-limited) remote download when the file is already cached.
-    """
-    return os.path.exists(hass.config.path(f"www/{file_dir}/{file_name}.{file_type}"))
+async def chat_media_cached(hass: HomeAssistant, file_name: str, file_type: str, file_dir: str) -> bool:
+    """Whether a downloaded chat attachment already exists in the private cache."""
+    path = await hass.async_add_executor_job(cached_media_file, hass, file_dir, f"{file_name}.{file_type}")
+    return path is not None
 
 
 async def encoded_base64_string_to_file(hass: HomeAssistant, base64_string: str, file_name: str, file_type: str, file_dir: str) -> None:
-    """Convert a base64-encoded string to a cached file under `www/{file_dir}/`.
+    """Convert a base64-encoded string to a file in the private cache.
 
     The write runs in the executor so a large attachment (image/video) can't block the event loop.
     """
-    target = hass.config.path(f"www/{file_dir}/{file_name}.{file_type}")
-    if os.path.exists(target):
-        return
-    try:
-        decoded_data = base64.b64decode(base64_string.encode())
-    except AttributeError:
-        # `base64_string` wasn't a string (e.g. None when the remote fetch failed) -> nothing to write.
+    if not isinstance(base64_string, str) or not MEDIA_ID.fullmatch(file_name):
         return
 
     def _write() -> None:
-        with open(target, "wb") as f:
-            f.write(decoded_data)
+        target = safe_media_path(hass, file_dir, f"{file_name}.{file_type}")
+        if target is not None and not target.exists():
+            target.write_bytes(base64.b64decode(base64_string))
 
     await hass.async_add_executor_job(_write)
 
@@ -252,20 +244,23 @@ async def encoded_base64_string_to_mp3_file(hass: HomeAssistant, base64_string: 
 
     The conversion runs Home Assistant's configured ffmpeg binary in a subprocess (ffmpeg decodes
     AMR natively), off the event loop -- the watch returns voice messages as AMR, which browsers
-    can't play, so we transcode to mp3 once and cache the result under `www/voice/`.
+    can't play, so we transcode to mp3 once and cache it in the private voice directory.
     """
-    media_path = hass.config.path("www/voice")
-    mp3_path = f"{media_path}/{file_name}.mp3"
-    if os.path.exists(mp3_path):
+    if not MEDIA_ID.fullmatch(file_name):
         return
-    amr_path = f"{media_path}/{file_name}.amr"
-    decoded_data = base64.b64decode(base64_string.encode())
 
-    def _write_amr() -> None:
-        with open(amr_path, "wb") as f:
-            f.write(decoded_data)
+    def _write_amr() -> tuple[Path, Path] | None:
+        mp3_path = safe_media_path(hass, "voice", f"{file_name}.mp3")
+        amr_path = safe_media_path(hass, "voice", f"{file_name}.amr")
+        if mp3_path is None or amr_path is None or mp3_path.exists():
+            return None
+        amr_path.write_bytes(base64.b64decode(base64_string))
+        return amr_path, mp3_path
 
-    await hass.async_add_executor_job(_write_amr)
+    paths = await hass.async_add_executor_job(_write_amr)
+    if paths is None:
+        return
+    amr_path, mp3_path = paths
     try:
         try:
             ffmpeg_binary = get_ffmpeg_manager(hass).binary
@@ -283,8 +278,8 @@ async def encoded_base64_string_to_mp3_file(hass: HomeAssistant, base64_string: 
             ffmpeg_binary,
             "-y",
             "-i",
-            amr_path,
-            mp3_path,
+            str(amr_path),
+            str(mp3_path),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -292,21 +287,23 @@ async def encoded_base64_string_to_mp3_file(hass: HomeAssistant, base64_string: 
         if proc.returncode != 0:
             _LOGGER.error("ffmpeg failed converting %s (exit %s): %s", amr_path, proc.returncode, stderr.decode("utf-8", "replace"))
     finally:
-        if os.path.exists(amr_path):
-            await hass.async_add_executor_job(os.remove, amr_path)
+        await hass.async_add_executor_job(lambda: amr_path.unlink(missing_ok=True))
 
 
 async def download_image_to_file(hass: HomeAssistant, session: aiohttp.ClientSession, url: str, file_name: str) -> bool:
-    """Cache `url` once into `www/image/<file_name>.jpeg`.
+    """Cache the watch profile picture in the private image directory.
 
     Mirrors the skip-if-exists behaviour of :func:`encoded_base64_string_to_file`: once a watch's
     icon is cached, it is served locally instead of re-hitting the remote URL on every setup.
     Returns whether the file is present locally afterwards, so the caller can fall back to a
     default icon on failure.
     """
-    media_path = hass.config.path("www/image")
-    target = f"{media_path}/{file_name}.jpeg"
-    if os.path.exists(target):
+    if not MEDIA_ID.fullmatch(file_name):
+        return False
+    target = await hass.async_add_executor_job(safe_media_path, hass, "image", f"{file_name}.jpeg")
+    if target is None:
+        return False
+    if await hass.async_add_executor_job(target.is_file):
         return True
 
     try:
@@ -318,59 +315,5 @@ async def download_image_to_file(hass: HomeAssistant, session: aiohttp.ClientSes
         _LOGGER.warning("Failed to download watch icon from %s: %s", url, exc)
         return False
 
-    def write() -> None:
-        with open(target, "wb") as f:
-            f.write(content)
-
-    await hass.async_add_executor_job(write)
+    await hass.async_add_executor_job(target.write_bytes, content)
     return True
-
-
-async def create_www_directory(hass: HomeAssistant) -> None:
-    """Create the `www` media directories and make sure they are served under `/local`.
-
-    Home Assistant registers the `/local` static route (-> `config/www`) at startup *only* if that
-    directory already exists then (frontend sets it up conditionally). These directories are created
-    here, during entry setup, which runs after startup -- so on a fresh install `/local` is never
-    wired up and the cached media below would 404 until the next restart. Registering the media
-    sub-paths ourselves (the same self-service approach the bundled card uses) serves them
-    regardless; it is idempotent across entries via `DATA_MEDIA_PATHS_REGISTERED`.
-    """
-    paths = [
-        hass.config.path("www"),  # http://homeassistant.local:8123/local
-        hass.config.path("www/image"),  # http://homeassistant.local:8123/local/image/<filename>.jpeg
-        hass.config.path("www/video"),  # http://homeassistant.local:8123/local/video/<filename>.mp4
-        hass.config.path("www/video/thumb"),  # http://homeassistant.local:8123/local/video/thumb/<filename>.jpeg
-        hass.config.path("www/voice"),  # http://homeassistant.local:8123/local/voice/<filename>.mp3
-        hass.config.path(f"www/{DOMAIN}"),  # http://homeassistant.local:8123/local/xplora_watch/*
-    ]
-
-    def mkdir() -> None:
-        """Create a directory."""
-        for path in paths:
-            if not os.path.exists(path):
-                _LOGGER.debug("Creating directory: %s", path)
-                os.makedirs(path, exist_ok=True)
-
-    await hass.async_add_executor_job(mkdir)
-
-    # Wire up serving for the just-created media dirs. Register the specific sub-paths rather than
-    # `/local` itself: when `config/www` *did* exist at startup, frontend already mapped `/local`,
-    # and re-registering it would clash -- the narrower prefixes never collide and are simply
-    # redundant in that case. `www/video` covers `www/video/thumb` (StaticResource serves subdirs).
-    domain_data = hass.data.setdefault(DOMAIN, {})
-    if domain_data.get(DATA_MEDIA_PATHS_REGISTERED) or getattr(hass, "http", None) is None:
-        return
-    from homeassistant.components.http import StaticPathConfig
-
-    media_paths = [
-        StaticPathConfig("/local/image", hass.config.path("www/image"), False),
-        StaticPathConfig("/local/video", hass.config.path("www/video"), False),
-        StaticPathConfig("/local/voice", hass.config.path("www/voice"), False),
-    ]
-    try:
-        await hass.http.async_register_static_paths(media_paths)
-    except (RuntimeError, ValueError) as err:
-        # Already registered (e.g. by a reload after the routes outlived the unload). Harmless.
-        _LOGGER.debug("Media static paths already registered (%s)", err)
-    domain_data[DATA_MEDIA_PATHS_REGISTERED] = True

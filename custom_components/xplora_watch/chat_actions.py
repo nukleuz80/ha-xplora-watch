@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from base64 import b64decode, b64encode, encodebytes
 from binascii import Error as Base64Error
 from contextlib import suppress
-from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -18,6 +16,7 @@ from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
+from .media import MEDIA_ID, cached_media_file
 from .pyxplora_api.exception_classes import AuthError, RateLimitError
 from .pyxplora_api.exception_classes import ConnectionError as XploraConnectionError
 
@@ -34,10 +33,13 @@ def _error(key: str) -> ServiceValidationError:
     return ServiceValidationError(translation_domain=DOMAIN, translation_key=key)
 
 
-def _read_cached_media(path: str) -> bytes | None:
+def _read_cached_media(hass: HomeAssistant, directory: str, filename: str) -> bytes | None:
     """Read an existing attachment without exposing a public URL."""
+    path = cached_media_file(hass, directory, filename)
+    if path is None:
+        return None
     try:
-        with Path(path).open("rb") as attachment:
+        with path.open("rb") as attachment:
             data = attachment.read(_MAX_MEDIA_BYTES + 1)
     except OSError:
         return None
@@ -186,15 +188,15 @@ def register_chat_actions(hass: HomeAssistant) -> None:
         entity_id: str, user_id: str, message_id: str, kind: str
     ) -> dict[str, str]:
         coordinator, uid = await _resolve_chat(hass, entity_id, user_id, POLICY_READ)
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", message_id):
+        if not MEDIA_ID.fullmatch(message_id):
             raise _error("chat_media_invalid")
         if kind == "IMAGE":
             mime_type = "image/jpeg"
-            cache_path = f"www/image/{message_id}.jpeg"
+            directory, filename = "image", f"{message_id}.jpeg"
             fetch = coordinator.controller.get_chat_image
         elif kind in {"VOICE", "MP3"}:
             mime_type = "audio/mpeg"
-            cache_path = f"www/voice/{message_id}.mp3"
+            directory, filename = "voice", f"{message_id}.mp3"
             fetch = (
                 coordinator.controller.get_chat_voice
                 if kind == "VOICE"
@@ -203,9 +205,7 @@ def register_chat_actions(hass: HomeAssistant) -> None:
         else:
             raise _error("chat_media_invalid")
 
-        raw = await hass.async_add_executor_job(
-            _read_cached_media, hass.config.path(cache_path)
-        )
+        raw = await hass.async_add_executor_job(_read_cached_media, hass, directory, filename)
         if raw is None:
             try:
                 body = await coordinator._with_recovery(lambda: fetch(uid, message_id))

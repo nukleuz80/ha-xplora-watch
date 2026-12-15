@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.device_tracker import ENTITY_ID_FORMAT, SourceType, TrackerEntity
 from homeassistant.components.device_tracker.const import ATTR_LOCATION_NAME
+from homeassistant.components.http.auth import async_sign_path
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ID, CONF_NAME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
@@ -33,8 +36,11 @@ from .const import (
 from .coordinator import XploraDataUpdateCoordinator
 from .entity import XploraBaseEntity
 from .helper import download_image_to_file, get_location_distance_meter
+from .media import MEDIA_URL
 
 _LOGGER = logging.getLogger(__name__)
+_PICTURE_EXPIRATION = timedelta(days=30)
+_PICTURE_RENEWAL = timedelta(days=29)
 
 
 async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -85,7 +91,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry, asyn
         if image_url:
             session = async_get_clientsession(hass)
             if await download_image_to_file(hass, session, image_url, wuid):
-                image = f"/local/image/{wuid}.jpeg"
+                image = f"{MEDIA_URL}/image/{wuid}.jpeg"
         entities.append(XploraDeviceTracker(hass, config_entry, coordinator, wuid, ward, image))
     async_add_entities(entities)
 
@@ -191,7 +197,20 @@ class XploraDeviceTracker(XploraBaseEntity, TrackerEntity):
             f"{ward.get(CONF_NAME)}_{ATTR_WATCH}_Tracker_{wuid}_{coordinator.user_id}".replace(" ", "_").replace("-", "_").lower()
         )
 
-        self._attr_entity_picture = image
+        self._image_path = image
+
+    async def async_added_to_hass(self) -> None:
+        """Publish the profile picture with a signature that outlives normal state updates."""
+        await super().async_added_to_hass()
+        if self._image_path is not None:
+            self._attr_entity_picture = async_sign_path(self.hass, self._image_path, _PICTURE_EXPIRATION, use_content_user=True)
+            self.async_on_remove(async_track_time_interval(self.hass, self._async_renew_picture, _PICTURE_RENEWAL))
+
+    @callback
+    def _async_renew_picture(self, _now: datetime) -> None:
+        if self._image_path is not None:
+            self._attr_entity_picture = async_sign_path(self.hass, self._image_path, _PICTURE_EXPIRATION, use_content_user=True)
+            self.async_write_ha_state()
 
     @property
     def latitude(self) -> float | None:

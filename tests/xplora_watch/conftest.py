@@ -181,8 +181,8 @@ def mock_geocoding_opencage(mock_graphql: aioresponses) -> aioresponses:
 
 @pytest.fixture
 def mock_entity_picture(hass: HomeAssistant, mock_graphql: aioresponses) -> aioresponses:
-    """device_tracker.py's GET against the watch's entity_picture URL, cached into www/image."""
-    os.makedirs(hass.config.path("www/image"), exist_ok=True)
+    """device_tracker.py's GET against the watch's entity_picture URL, cached into xplora_watch_media/image."""
+    os.makedirs(hass.config.path("xplora_watch_media/image"), exist_ok=True)
     mock_graphql.get(
         re.compile(r"https://api\.myxplora\.com/file.*"),
         status=200,

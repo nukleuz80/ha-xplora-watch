@@ -59,6 +59,59 @@ describe("rendering", () => {
   });
 });
 
+describe("media authentication", () => {
+  it("signs chat media, thumbnails and downloads and renews cached signatures before expiry", async () => {
+    vi.useFakeTimers();
+    const sign = vi.fn(async ({ path }) => ({ path: `${path}?authSig=${sign.mock.calls.length}` }));
+    const messages = [chat("photo-1", { type: "IMAGE" }), chat("voice_1", { type: "VOICE" }), chat("clip", { type: "SHORT_VIDEO" })];
+    const el = mountChat(messages, { callWS: sign });
+    try {
+      const root = el.shadowRoot;
+      expect(root.querySelector(".media-img").getAttribute("src")).toBeNull();
+      expect(root.querySelector(".media-download").getAttribute("href")).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const signed = (suffix, signature = "4") => `/api/xplora_watch/media/${suffix}?authSig=${signature}`;
+      const [image, audio, video] = [".media-img", ".media-audio", ".media-video"].map((selector) => root.querySelector(selector));
+      expect(image.getAttribute("src")).toBe(signed("image/photo-1.jpeg", "1"));
+      expect(audio.getAttribute("src")).toBe(signed("voice/voice_1.mp3", "2"));
+      expect(video.getAttribute("src")).toBe(signed("video/clip.mp4", "3"));
+      expect(root.querySelector(".video-poster").style.backgroundImage).toContain(signed("video_thumb/clip.jpeg"));
+      expect(root.querySelector(".media-link").getAttribute("href")).toBe(image.getAttribute("src"));
+      expect([...root.querySelectorAll(".media-download")].map((link) => link.getAttribute("href"))).toEqual(
+        [image, audio, video].map((media) => media.getAttribute("src")),
+      );
+      expect(sign).toHaveBeenCalledTimes(4);
+      expect(sign).toHaveBeenCalledWith({ type: "auth/sign_path", path: "/api/xplora_watch/media/video_thumb/clip.jpeg", expires: 3600 });
+
+      await vi.advanceTimersByTimeAsync(54 * 60_000);
+      expect(sign).toHaveBeenCalledTimes(4);
+      Object.defineProperty(video, "paused", { configurable: true, value: false });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sign).toHaveBeenCalledTimes(8);
+      expect(image.getAttribute("src")).toBe(signed("image/photo-1.jpeg", "5"));
+      expect(video.getAttribute("src")).toBe(signed("video/clip.mp4", "3"));
+      expect(root.querySelector('[download="clip.mp4"]').getAttribute("href")).toBe(signed("video/clip.mp4", "7"));
+
+      Object.defineProperty(video, "paused", { configurable: true, value: true });
+      video.dispatchEvent(new Event("pause"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(video.getAttribute("src")).toBe(signed("video/clip.mp4", "7"));
+      expect(sign).toHaveBeenCalledTimes(8);
+
+      const hass = makeHass(messages, { callWS: sign });
+      el.hass = { ...hass, connected: false };
+      el.hass = { ...hass, connected: true };
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sign).toHaveBeenCalledTimes(12);
+      expect(video.getAttribute("src")).toBe(signed("video/clip.mp4", "11"));
+    } finally {
+      el.remove();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("re-render guard (regression: last_updated vs last_changed)", () => {
   it("re-renders when a new message arrives as an attribute change (state value unchanged)", () => {
     const el = mountChat([chat("m1", { text: "first" })]);

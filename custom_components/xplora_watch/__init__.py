@@ -15,9 +15,10 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import slugify
 
 from .config import resolve_account_alias
-from .const import ATTR_WATCH, DATA_HASS_CONFIG, DOMAIN, GUARDIAN_ONLY_KEYS
+from .const import ATTR_WATCH, CONF_WATCHES, DATA_HASS_CONFIG, DOMAIN, GUARDIAN_ONLY_KEYS
 from .coordinator import XploraDataUpdateCoordinator
-from .helper import account_token, async_register_frontend_card, create_www_directory
+from .helper import account_token, async_register_frontend_card
+from .media import XploraMediaView, async_prepare_media
 from .services import async_setup_services, async_unload_services
 from .websocket import async_register_websocket_commands
 
@@ -38,6 +39,10 @@ async def async_setup(hass: HomeAssistant, hass_config: ConfigType) -> bool:
     _LOGGER.debug("Setting up Xplora® Watch integration (version %s)", integration.version)
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][DATA_HASS_CONFIG] = hass_config
+    hass.http.register_view(XploraMediaView(hass))
+    # Migrate configured watches and recognized chat media even if Xplora is offline at startup.
+    configured_wuids = {wuid for entry in hass.config_entries.async_entries(DOMAIN) for wuid in entry.options.get(CONF_WATCHES, [])}
+    await async_prepare_media(hass, configured_wuids)
     # Register the bundled Lovelace card here (component load), NOT in async_setup_entry: entry
     # setup is gated behind a network login + first refresh, so registering there leaves a window
     # right after an HA restart where the dashboard renders before the card's JS exists -> HA shows
@@ -59,6 +64,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     session = aiohttp_client.async_get_clientsession(hass)
 
     await coordinator.init(session=session)
+    # The account can also know watches that are no longer selected in the entry options.
+    await async_prepare_media(hass, coordinator.controller.getAllWatchUserIDs())
 
     await _async_migrate_entries(hass, entry, coordinator.user_id)
     _async_remove_orphaned_switch_entities(hass, entry)
@@ -94,7 +101,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(coordinator.async_teardown)
     await async_setup_services(hass, entry.entry_id)
 
-    await create_www_directory(hass)
     # The Lovelace card is registered in async_setup (component load) so it is available before this
     # network-gated entry setup runs -- see the note there. (async_register_frontend_card is
     # idempotent, so a missed async_setup would still be covered, but the early call is the point.)

@@ -5,20 +5,38 @@ from __future__ import annotations
 import base64
 import logging
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.xplora_watch.helper import (
+    chat_media_cached,
     encoded_base64_string_to_file,
     encoded_base64_string_to_mp3_file,
 )
 
 
+async def test_chat_media_cached_uses_private_storage(hass: HomeAssistant, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    legacy = tmp_path / "www/image/photo.jpeg"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"public")
+    assert not await chat_media_cached(hass, "photo", "jpeg", "image")
+
+    private = tmp_path / "xplora_watch_media/image/photo.jpeg"
+    private.parent.mkdir(parents=True)
+    await encoded_base64_string_to_file(hass, "cHJpdmF0ZQ==", "photo", "jpeg", "image")
+
+    assert await chat_media_cached(hass, "photo", "jpeg", "image")
+    assert private.read_bytes() == b"private"
+    assert legacy.read_bytes() == b"public"
+
+
 async def test_encoded_base64_string_to_file_writes_decoded_content(hass: HomeAssistant) -> None:
     """A valid base64 string is decoded and written to the target file."""
-    media_path = hass.config.path("www/image")
+    media_path = hass.config.path("xplora_watch_media/image")
     os.makedirs(media_path, exist_ok=True)
     payload = base64.b64encode(b"hello world").decode()
 
@@ -32,7 +50,7 @@ async def test_encoded_base64_string_to_file_writes_decoded_content(hass: HomeAs
 
 async def test_encoded_base64_string_to_file_skips_if_file_exists(hass: HomeAssistant) -> None:
     """If the target file already exists, its content is left untouched."""
-    media_path = hass.config.path("www/image")
+    media_path = hass.config.path("xplora_watch_media/image")
     os.makedirs(media_path, exist_ok=True)
     target = f"{media_path}/existing.jpeg"
     with open(target, "wb") as f:
@@ -47,7 +65,7 @@ async def test_encoded_base64_string_to_file_skips_if_file_exists(hass: HomeAssi
 
 async def test_encoded_base64_string_to_file_bad_input_returns_none(hass: HomeAssistant) -> None:
     """A non-string base64_string (e.g. None) triggers AttributeError on .encode(), swallowed silently."""
-    media_path = hass.config.path("www/image")
+    media_path = hass.config.path("xplora_watch_media/image")
     os.makedirs(media_path, exist_ok=True)
 
     result = await encoded_base64_string_to_file(hass, None, "broken", "jpeg", "image")
@@ -66,7 +84,7 @@ def _fake_ffmpeg_process(returncode: int = 0) -> MagicMock:
 
 async def test_encoded_base64_string_to_mp3_file_converts_and_cleans_up_amr(hass: HomeAssistant) -> None:
     """ffmpeg is invoked on the decoded .amr and the intermediate .amr file is removed afterwards."""
-    media_path = hass.config.path("www/voice")
+    media_path = hass.config.path("xplora_watch_media/voice")
     os.makedirs(media_path, exist_ok=True)
     payload = base64.b64encode(b"fake-amr-bytes").decode()
 
@@ -98,7 +116,7 @@ async def test_encoded_base64_string_to_mp3_file_skips_when_ffmpeg_not_set_up(
 
     No subprocess is spawned, a warning is logged, and the intermediate .amr is still cleaned up.
     """
-    media_path = hass.config.path("www/voice")
+    media_path = hass.config.path("xplora_watch_media/voice")
     os.makedirs(media_path, exist_ok=True)
     payload = base64.b64encode(b"fake-amr-bytes").decode()
     amr_path = f"{media_path}/voice3.amr"
@@ -120,7 +138,7 @@ async def test_encoded_base64_string_to_mp3_file_skips_when_ffmpeg_not_set_up(
 
 async def test_encoded_base64_string_to_mp3_file_skips_if_mp3_exists(hass: HomeAssistant) -> None:
     """If the target mp3 already exists, no decoding/conversion happens at all."""
-    media_path = hass.config.path("www/voice")
+    media_path = hass.config.path("xplora_watch_media/voice")
     os.makedirs(media_path, exist_ok=True)
     mp3_path = f"{media_path}/voice2.mp3"
     with open(mp3_path, "wb") as f:

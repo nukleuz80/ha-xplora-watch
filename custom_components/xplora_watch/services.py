@@ -77,6 +77,7 @@ from .helper import (
     weekdays_to_week_repeat,
 )
 from .log import Log
+from .media import MEDIA_ID
 from .pyxplora_api.exception_classes import AuthError, RateLimitError
 from .pyxplora_api.exception_classes import ConnectionError as XploraConnectionError
 from .pyxplora_api.pyxplora_api_async import FetchError
@@ -913,6 +914,8 @@ class XploraMessageSensorUpdateService(XploraService):
                     for chat in res_chats.get("list") or []:
                         chat_type = chat.get("type")
                         msg_id = chat.get("msgId")
+                        if not isinstance(msg_id, str) or not MEDIA_ID.fullmatch(msg_id):
+                            continue
                         if chat_type == "VOICE":
                             await self._fetch_chat_voice(coordinator, watch, msg_id)
                         elif chat_type == "SHORT_VIDEO":
@@ -936,7 +939,7 @@ class XploraMessageSensorUpdateService(XploraService):
         # `coordinator` is passed in (not read from instance state) so concurrent read_message calls
         # for different accounts never cross wires (ADR 0004).
         # Already downloaded -> skip the remote (rate-limited) fetch and serve the cached file.
-        if chat_media_cached(self._hass, msg_id, "mp3", "voice"):
+        if await chat_media_cached(self._hass, msg_id, "mp3", "voice"):
             return
         voice = await coordinator._with_recovery(lambda: coordinator.controller.get_chat_voice(watch_id, msg_id))
         if voice:
@@ -944,7 +947,7 @@ class XploraMessageSensorUpdateService(XploraService):
 
     async def _fetch_chat_short_video(self, coordinator: XploraDataUpdateCoordinator, watch_id: str, msg_id: str) -> None:
         # Skip the remote fetch only once BOTH the video and its thumbnail are cached.
-        if chat_media_cached(self._hass, msg_id, "mp4", "video") and chat_media_cached(self._hass, msg_id, "jpeg", "video/thumb"):
+        if await chat_media_cached(self._hass, msg_id, "mp4", "video") and await chat_media_cached(self._hass, msg_id, "jpeg", "video/thumb"):
             return
         video = await coordinator._with_recovery(lambda: coordinator.controller.get_short_video(watch_id, msg_id))
         if video:
@@ -955,7 +958,7 @@ class XploraMessageSensorUpdateService(XploraService):
 
     async def _fetch_chat_image(self, coordinator: XploraDataUpdateCoordinator, watch_id: str, msg_id: str) -> None:
         # Already downloaded -> skip the remote (rate-limited) fetch and serve the cached file.
-        if chat_media_cached(self._hass, msg_id, "jpeg", "image"):
+        if await chat_media_cached(self._hass, msg_id, "jpeg", "image"):
             return
         image = await coordinator._with_recovery(lambda: coordinator.controller.get_chat_image(watch_id, msg_id))
         if image:

@@ -1,55 +1,93 @@
-"""Tests for helper.create_www_directory."""
+"""Tests for the private media cache and migration at setup."""
 
 from __future__ import annotations
 
-import os
-from unittest.mock import AsyncMock, MagicMock, patch
+from pathlib import Path
 
+import pytest
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.xplora_watch.const import DOMAIN
-from custom_components.xplora_watch.helper import create_www_directory
-
-
-async def test_create_www_directory_creates_all_expected_paths(hass: HomeAssistant) -> None:
-    """All 6 expected www subdirectories are created."""
-    await create_www_directory(hass)
-
-    expected_paths = [
-        hass.config.path("www"),
-        hass.config.path("www/image"),
-        hass.config.path("www/video"),
-        hass.config.path("www/video/thumb"),
-        hass.config.path("www/voice"),
-        hass.config.path(f"www/{DOMAIN}"),
-    ]
-    for path in expected_paths:
-        assert os.path.exists(path), f"expected {path} to exist"
+from custom_components.xplora_watch.const import CONF_WATCHES, DOMAIN
+from custom_components.xplora_watch.media import async_prepare_media
 
 
-async def test_create_www_directory_is_idempotent(hass: HomeAssistant) -> None:
-    """Calling create_www_directory twice does not raise."""
-    await create_www_directory(hass)
-    await create_www_directory(hass)
-
-    assert os.path.exists(hass.config.path(f"www/{DOMAIN}"))
+@pytest.fixture
+def hass_config_dir(tmp_path: Path) -> str:
+    return str(tmp_path)
 
 
-async def test_create_www_directory_registers_local_media_paths(hass: HomeAssistant) -> None:
-    """The media dirs are exposed under `/local/*` by the integration itself.
+async def test_prepare_media_creates_private_directories(hass: HomeAssistant, tmp_path: Path) -> None:
+    await async_prepare_media(hass, set())
+    await async_prepare_media(hass, set())
 
-    Home Assistant only wires up `/local` at startup when `config/www` already exists, but these
-    dirs are created here (post-startup) -- so on a fresh install the integration must register the
-    media sub-paths or cached voice/image/video would 404 until a restart. Registration is one-time
-    across entries.
-    """
-    fake_http = MagicMock()
-    fake_http.async_register_static_paths = AsyncMock()
+    for directory in ("image", "voice", "video", "video/thumb"):
+        assert (tmp_path / "xplora_watch_media" / directory).is_dir()
+        assert not (tmp_path / "www" / directory).exists()
 
-    with patch.object(hass, "http", fake_http, create=True):
-        await create_www_directory(hass)
-        await create_www_directory(hass)  # idempotent: must not register a second time
 
-    fake_http.async_register_static_paths.assert_awaited_once()
-    configs = fake_http.async_register_static_paths.await_args.args[0]
-    assert {c.url_path for c in configs} == {"/local/image", "/local/video", "/local/voice"}
+async def test_media_migration_moves_only_recognized_files(hass: HomeAssistant, tmp_path: Path) -> None:
+    legacy = tmp_path / "www"
+    private = tmp_path / "xplora_watch_media"
+    msg_id = "0123456789abcdef" * 2
+    watch_id = "known-watch"
+    moved = {
+        f"image/{watch_id}.jpeg",
+        f"image/{msg_id}a.jpeg",
+        f"video/{msg_id}.mp4",
+        f"video/thumb/{msg_id}.jpeg",
+        f"voice/{msg_id}.amr",
+        f"voice/{msg_id}.mp3",
+        "voice/demo-msg-3.mp3",
+    }
+    untouched = {"image/another-watch.jpeg", "image/holiday.jpeg", f"image/{msg_id}.png", "video/movie.mp4", "voice/song.mp3"}
+    for filename in moved | untouched:
+        (legacy / filename).parent.mkdir(parents=True, exist_ok=True)
+        (legacy / filename).write_text(filename)
+    symlink = legacy / f"image/{'a' * 32}.jpeg"
+    symlink.symlink_to(legacy / "image/holiday.jpeg")
+
+    await async_prepare_media(hass, {watch_id})
+    await async_prepare_media(hass, {watch_id})
+
+    for filename in moved:
+        assert not (legacy / filename).exists()
+        assert (private / filename).read_text() == filename
+        assert (legacy / filename).parent.is_dir()
+    for filename in untouched:
+        assert (legacy / filename).read_text() == filename
+        assert not (private / filename).exists()
+    assert symlink.is_symlink()
+
+
+async def test_media_migration_preserves_existing_private_file(hass: HomeAssistant, tmp_path: Path) -> None:
+    filename = f"{'b' * 32}.mp3"
+    old = tmp_path / "www/voice" / filename
+    cached = tmp_path / "xplora_watch_media/voice" / filename
+    for path in (old, cached):
+        path.parent.mkdir(parents=True)
+    old.write_bytes(b"old")
+    cached.write_bytes(b"cached")
+
+    await async_prepare_media(hass, set())
+    await async_prepare_media(hass, set())
+
+    assert not old.exists()
+    assert cached.read_bytes() == b"cached"
+    [migrated] = cached.parent.glob(f"legacy-*/{filename}")
+    assert migrated.read_bytes() == b"old"
+
+
+async def test_component_setup_migrates_configured_watch_picture_without_xplora(hass: HomeAssistant, tmp_path: Path) -> None:
+    known_watch = "configured-watch"
+    MockConfigEntry(domain=DOMAIN, options={CONF_WATCHES: [known_watch]}, disabled_by=ConfigEntryDisabler.USER).add_to_hass(hass)
+    old = tmp_path / "www/image" / f"{known_watch}.jpeg"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"profile picture")
+
+    assert await async_setup_component(hass, DOMAIN, {})
+
+    assert not old.exists()
+    assert (tmp_path / "xplora_watch_media/image" / old.name).read_bytes() == b"profile picture"

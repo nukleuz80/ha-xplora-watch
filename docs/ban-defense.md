@@ -19,7 +19,7 @@ three changes:
   to *off* (refresh on demand). Redundant calls that re-fetched data already in hand were removed,
   and reverse-geocoding is cached, so a watch that hasn't moved is never looked up twice.
 - **Nothing is downloaded twice.** Chat attachments (voice, image, video) are fetched from Xplora
-  once and then served from the local `config/www/…` copy — re-reading a thread never
+  once and then served from the local `config/xplora_watch_media/…` copy — re-reading a thread never
   re-downloads media you already have. And concurrent refreshes that ask for the same thing (two
   cards rendering at once, a button press racing a scheduled poll) are coalesced onto a *single*
   network request instead of each hitting the API.

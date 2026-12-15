@@ -5,9 +5,13 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Generator
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import pytest
+from freezegun import freeze_time
 from homeassistant.core import HomeAssistant
+from homeassistant.util.dt import utcnow
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.xplora_watch.const import DOMAIN
@@ -26,7 +30,7 @@ def _clean_cached_watch_icon(hass: HomeAssistant) -> Generator[None]:
     """pytest-homeassistant-custom-component reuses a fixed (non-tmp) config dir across tests, so a
     cached icon written by one test would otherwise leak into the next; remove it before and after.
     """
-    cached_file = hass.config.path(f"www/image/{DEFAULT_WUID}.jpeg")
+    cached_file = hass.config.path(f"xplora_watch_media/image/{DEFAULT_WUID}.jpeg")
     if os.path.exists(cached_file):
         os.remove(cached_file)
     yield
@@ -65,13 +69,13 @@ async def test_main_tracker_caches_entity_picture_locally(
     coordinator_with_data: XploraDataUpdateCoordinator,
     mock_entity_picture,
 ) -> None:
-    """The remote entity_picture URL is downloaded once into www/image and served locally."""
+    """The remote entity_picture URL is downloaded once into xplora_watch_media/image and served locally."""
     entities = await _setup(hass, mock_config_entry_phone, coordinator_with_data)
 
     tracker_entities = [e for e in entities if isinstance(e, XploraDeviceTracker)]
-    assert tracker_entities[0]._attr_entity_picture == f"/local/image/{DEFAULT_WUID}.jpeg"
+    assert tracker_entities[0]._image_path == f"/api/xplora_watch/media/image/{DEFAULT_WUID}.jpeg"
 
-    cached_file = hass.config.path(f"www/image/{DEFAULT_WUID}.jpeg")
+    cached_file = hass.config.path(f"xplora_watch_media/image/{DEFAULT_WUID}.jpeg")
     assert os.path.exists(cached_file)
     with open(cached_file, "rb") as f:
         assert f.read() == ENTITY_PICTURE_BODY
@@ -84,7 +88,7 @@ async def test_main_tracker_skips_download_when_already_cached(
     mock_graphql,
 ) -> None:
     """If the icon is already cached, the remote URL is not hit again and the cached file is kept."""
-    cached_file = hass.config.path(f"www/image/{DEFAULT_WUID}.jpeg")
+    cached_file = hass.config.path(f"xplora_watch_media/image/{DEFAULT_WUID}.jpeg")
     os.makedirs(os.path.dirname(cached_file), exist_ok=True)
     with open(cached_file, "wb") as f:
         f.write(b"placeholder content")
@@ -92,9 +96,39 @@ async def test_main_tracker_skips_download_when_already_cached(
     entities = await _setup(hass, mock_config_entry_phone, coordinator_with_data)
 
     tracker_entities = [e for e in entities if isinstance(e, XploraDeviceTracker)]
-    assert tracker_entities[0]._attr_entity_picture == f"/local/image/{DEFAULT_WUID}.jpeg"
+    assert tracker_entities[0]._image_path == f"/api/xplora_watch/media/image/{DEFAULT_WUID}.jpeg"
     with open(cached_file, "rb") as f:
         assert f.read() == b"placeholder content"
+
+
+async def test_tracker_publishes_stable_picture_and_renews_before_expiry(
+    hass: HomeAssistant,
+    mock_config_entry_phone: MockConfigEntry,
+    mock_graphql,
+    mock_geocoding_openstreetmap,
+    mock_entity_picture,
+) -> None:
+    entity_id = "device_tracker.xplora_kid_one_watch_tracker_parent_name"
+    with patch("custom_components.xplora_watch.device_tracker.async_track_time_interval") as track_interval:
+        assert await hass.config_entries.async_setup(mock_config_entry_phone.entry_id)
+        await hass.async_block_till_done()
+
+    picture = hass.states.get(entity_id).attributes["entity_picture"]
+    assert picture.startswith(f"/api/xplora_watch/media/image/{DEFAULT_WUID}.jpeg?authSig=")
+    track_interval.assert_called_once()
+    _, renew, interval = track_interval.call_args.args
+    assert interval == timedelta(days=29)
+
+    coordinator = hass.data[DOMAIN][mock_config_entry_phone.entry_id]
+    coordinator.async_set_updated_data(coordinator.data)
+    assert hass.states.get(entity_id).attributes["entity_picture"] == picture
+
+    then: datetime = utcnow() + interval
+    with freeze_time(then):
+        renew(then)
+    renewed = hass.states.get(entity_id).attributes["entity_picture"]
+    assert renewed.split("?")[0] == picture.split("?")[0]
+    assert renewed != picture
 
 
 async def test_main_tracker_falls_back_to_mdi_icon_when_entity_picture_unreachable(
@@ -115,7 +149,7 @@ async def test_main_tracker_falls_back_to_mdi_icon_when_entity_picture_unreachab
     assert len(tracker_entities) == 1
     assert tracker_entities[0]._attr_entity_picture is None
     assert tracker_entities[0]._attr_icon == "mdi:watch"
-    assert not os.path.exists(hass.config.path(f"www/image/{DEFAULT_WUID}.jpeg"))
+    assert not os.path.exists(hass.config.path(f"xplora_watch_media/image/{DEFAULT_WUID}.jpeg"))
 
 
 async def test_setup_skips_watch_not_in_conf_watches(

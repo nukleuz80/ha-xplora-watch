@@ -47,7 +47,7 @@ GUARDIAN_ONLY_ENTITY_IDS = {
 
 
 def _patch_fs_helpers():
-    return patch("custom_components.xplora_watch.create_www_directory", new=AsyncMock())
+    return patch("custom_components.xplora_watch.async_prepare_media", new=AsyncMock())
 
 
 async def _setup_and_collect_entity_ids(hass: HomeAssistant, entry: MockConfigEntry) -> set[str]:
