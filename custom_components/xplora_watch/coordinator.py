@@ -1171,6 +1171,9 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
     # Minimum rise in battery percent between two readings that counts as charging. One point
     # is left out on purpose: a cold watch warming up can report +1 without a charger.
     CHARGE_RISE_MIN = 2
+    # Battery-care mode stops charging at about 80 %: an unchanged newer reading from here on
+    # means "not charging (any more)" instead of keeping a stale "charging".
+    CHARGE_HOLD_LEVEL = 80
 
     def _infer_charging(self, wuid: str, battery: int, battery_ms: int | None, cloud: bool) -> bool:
         """Return whether the watch is charging.
@@ -1178,7 +1181,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         The cloud's `isCharging` is trusted when it says True, but several models (e.g. X6S)
         always report False, even on the charger (Ludy87/xplora_watch#418). As a fallback the
         battery trend between two *different* readings decides: a rise of at least
-        `CHARGE_RISE_MIN` points means charging, a drop or a full battery means not charging,
+        `CHARGE_RISE_MIN` points means charging, a drop, a full battery or an unchanged level
+        from `CHARGE_HOLD_LEVEL` up (battery-care stop at ~80 %) means not charging,
         anything in between keeps the last decision. The reference reading only moves when a
         decision is made, so slow +1 steps still add up.
         """
@@ -1195,7 +1199,7 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         if battery_ms <= ref["tm"]:
             return ref["charging"]  # same (or older) reading -> nothing new to judge.
         rise = battery - ref["level"]
-        if battery >= 100 or rise < 0:
+        if battery >= 100 or rise < 0 or (rise == 0 and battery >= self.CHARGE_HOLD_LEVEL):
             charging = False
         elif rise >= self.CHARGE_RISE_MIN:
             charging = True

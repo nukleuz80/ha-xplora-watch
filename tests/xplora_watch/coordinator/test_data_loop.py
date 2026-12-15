@@ -231,3 +231,20 @@ async def test_data_loop_charging_from_rising_battery(coordinator: XploraDataUpd
     await coordinator.controller.setDevices([DEFAULT_WUID])
     data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
     assert data[DEFAULT_WUID]["isCharging"] is True
+
+
+def test_infer_charging_stops_when_level_holds_near_80(coordinator: XploraDataUpdateCoordinator) -> None:
+    """Battery care stops at ~80 %: a newer reading with the same level ends charging."""
+    w = DEFAULT_WUID
+    coordinator._infer_charging(w, 70, 1_000, False)
+    assert coordinator._infer_charging(w, 80, 2_000, False) is True
+    assert coordinator._infer_charging(w, 80, 2_000, False) is True  # same reading again
+    assert coordinator._infer_charging(w, 80, 3_000, False) is False  # newer reading, no rise
+
+
+def test_infer_charging_unchanged_below_80_keeps_state(coordinator: XploraDataUpdateCoordinator) -> None:
+    """Below 80 % an unchanged level can still be slow charging: keep the last decision."""
+    w = DEFAULT_WUID
+    coordinator._infer_charging(w, 40, 1_000, False)
+    assert coordinator._infer_charging(w, 45, 2_000, False) is True
+    assert coordinator._infer_charging(w, 45, 3_000, False) is True
