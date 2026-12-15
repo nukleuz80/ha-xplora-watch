@@ -148,7 +148,7 @@ EVENT_SOS: Final = f"{DOMAIN}_sos"
 EVENT_POWER: Final = f"{DOMAIN}_power"
 EVENT_LOW_POWER: Final = f"{DOMAIN}_low_power"
 # When enabled, the integration automatically fetches the previous day's location track at 01:00
-# local time — only if the day's data is not already cached. Removes the need for a manual
+# local time and completes it even if part of it is cached. Removes the need for a manual
 # automation calling `xplora_watch.fetch_history` daily.
 CONF_AUTO_FETCH_HISTORY: Final = "auto_fetch_history"
 CONF_SIGNIN_TYP: Final = "signin_typ"
