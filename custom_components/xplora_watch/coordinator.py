@@ -1626,14 +1626,27 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
                 len(points),
                 sample_raw_tm,
             )
-        await self._store_day(wuid, day_key, points, tzinfo)
-        return points
+        return await self._store_day(wuid, day_key, points, tzinfo)
 
-    async def _store_day(self, wuid: str, day_key: str, points: list[dict[str, Any]], tzinfo: ZoneInfo | None) -> None:
-        """Replace `day_key`'s bucket with `points`, prune buckets past retention, persist on change."""
+    async def _store_day(self, wuid: str, day_key: str, points: list[dict[str, Any]], tzinfo: ZoneInfo | None) -> list[dict[str, Any]]:
+        """Merge `points` into `day_key`'s bucket, prune buckets past retention, persist on change.
+
+        Location tracks grow during the day. A transient empty or partial cloud response must never
+        erase points already archived locally; a newer point with the same timestamp wins.
+        (Idea from KakeW/ha-xplora-watch 9a734b7.)
+        """
         days = self._loc_history.setdefault(wuid, {})
-        changed = days.get(day_key) != points
-        days[day_key] = points
+        prior = days.get(day_key)
+        if prior is None:
+            merged = list(points)
+        elif not points:
+            merged = list(prior)
+        else:
+            by_tm = {p[ATTR_HISTORY_TM]: p for p in prior}
+            by_tm.update({p[ATTR_HISTORY_TM]: p for p in points})
+            merged = [by_tm[tm] for tm in sorted(by_tm)]
+        changed = prior != merged
+        days[day_key] = merged
         # Drop buckets older than retention (lexicographic compare works on YYYY-MM-DD).
         cutoff = (datetime.now(tzinfo) - timedelta(days=self._resolved.history_retention_days)).strftime("%Y-%m-%d")
         for stale_key in [k for k in days if k < cutoff]:
@@ -1641,6 +1654,7 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
             changed = True
         if changed:
             await self._persist_loc_history()
+        return list(days.get(day_key, merged))
 
     def _all_points(self, wuid: str) -> list[dict[str, Any]]:
         """All retained points for `wuid` across its day buckets, ascending by `tm`."""

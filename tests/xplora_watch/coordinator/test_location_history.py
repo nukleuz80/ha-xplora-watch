@@ -317,3 +317,20 @@ def test_noon_buckets_regrouped_and_recent_days_dropped(coordinator: XploraDataU
     result = coordinator._regroup_noon_buckets(restored, tz)[DEFAULT_WUID]
     assert sorted(result) == [bucket_key, spill.strftime("%Y-%m-%d")]
     assert recent.strftime("%Y-%m-%d") not in result
+
+
+async def test_store_day_preserves_points_on_empty_or_partial_response(coordinator: XploraDataUpdateCoordinator) -> None:
+    """A transient response cannot shrink a day already accumulated in local storage (KakeW 9a734b7)."""
+    tzinfo = coordinator._history_tzinfo()
+    today = _today(coordinator)
+    first = {"tm": 1700000000000, "lat": 1.0, "lng": 2.0}
+    second = {"tm": 1700000001000, "lat": 1.1, "lng": 2.1}
+    await coordinator._store_day(DEFAULT_WUID, today, [first, second], tzinfo)
+
+    empty_result = await coordinator._store_day(DEFAULT_WUID, today, [], tzinfo)
+    newer_second = {**second, "lat": 1.2}
+    partial_result = await coordinator._store_day(DEFAULT_WUID, today, [newer_second], tzinfo)
+
+    assert empty_result == [first, second]
+    assert partial_result == [first, newer_second]
+    assert coordinator._loc_history[DEFAULT_WUID][today] == [first, newer_second]
