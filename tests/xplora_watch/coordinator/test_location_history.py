@@ -76,13 +76,16 @@ async def test_history_not_fetched_when_disabled(hass: HomeAssistant, coordinato
 
 
 async def test_only_today_fetched_on_force_refresh(hass: HomeAssistant, coordinator: XploraDataUpdateCoordinator) -> None:
-    """A force refresh fetches only TODAY (one request, date=None), stored under today's bucket."""
+    """A force refresh fetches only TODAY (one request, today's midnight), stored under today's bucket."""
     _register_history_entity(hass, coordinator._entry, disabled=False)
     mock = _patch_loc_history(coordinator)
     data = await coordinator.async_refresh_functions([DEFAULT_WUID])
 
     mock.assert_called_once()
-    assert mock.await_args.kwargs["date"] is None  # today keeps the proven date=None call
+    # The cloud answers date=None with nothing (since 12.12.2026): today passes its own midnight.
+    assert mock.await_args.kwargs["date"] == coordinator._day_key_to_date_param(
+        _today(coordinator), coordinator._history_tzinfo()
+    )
     buckets = coordinator._loc_history[DEFAULT_WUID]
     assert list(buckets.keys()) == [_today(coordinator)]
     assert len(buckets[_today(coordinator)]) == 2  # two points, tm normalized to ms
@@ -252,3 +255,12 @@ async def test_restores_legacy_flat_list_shape(
     buckets = coord2._loc_history.get(DEFAULT_WUID, {})
     assert buckets, "legacy flat list should be regrouped into a day bucket"
     assert sum(len(b) for b in buckets.values()) == 1
+
+
+def test_date_param_is_midnight_of_the_day() -> None:
+    """The cloud serves the 24 h starting at `date`, so a day must be asked for at its midnight."""
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Europe/Berlin")
+    param = XploraDataUpdateCoordinator._day_key_to_date_param("2026-12-14", tz)
+    assert param == int(datetime(2026, 12, 14, tzinfo=tz).timestamp())

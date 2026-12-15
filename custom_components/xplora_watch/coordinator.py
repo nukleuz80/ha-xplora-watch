@@ -1500,10 +1500,15 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
 
     @staticmethod
     def _day_key_to_date_param(day_key: str, tzinfo: ZoneInfo | None) -> int | None:
-        """Epoch *seconds* at noon of `day_key` in the watch tz -- the API `date` arg for that day."""
+        """Epoch *seconds* at midnight of `day_key` in the watch tz -- the API `date` arg for that day.
+
+        The cloud answers with the 24 hours that START at `date` (checked 15.12.2026: noon of the
+        14th returned points from the 14th 12:00 up to the 15th 12:00), so midnight is the only
+        value that yields the calendar day.
+        """
         try:
             year, month, day = (int(part) for part in day_key.split("-"))
-            return int(datetime(year, month, day, 12, 0, 0, tzinfo=tzinfo).timestamp())
+            return int(datetime(year, month, day, tzinfo=tzinfo).timestamp())
         except TypeError, ValueError:
             return None
 
@@ -1531,8 +1536,9 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         cached = self._loc_history.get(wuid, {})
         if not force and day_key != today and day_key in cached:
             return list(cached[day_key])  # immutable past day already cached -> no network
-        # Day 0 (today) keeps the proven `date=None` call; a past day passes its explicit epoch date.
-        date_param = None if day_key == today else self._day_key_to_date_param(day_key, tzinfo)
+        # Every day, today included, passes its explicit midnight: since 12.12.2026 the cloud answers
+        # `date=None` with an empty list even while the watch is reporting positions.
+        date_param = self._day_key_to_date_param(day_key, tzinfo)
         try:
             # Routed through the centralized gate so a single expired token is recovered ONCE here
             # at the source (bounded refresh -> retry) instead of surfacing to every caller
