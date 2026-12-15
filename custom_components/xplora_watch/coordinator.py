@@ -155,6 +155,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         # keyed by `wuid` (not the old per-entry `user_id+entry_id`) two entries -- or two tests
         # -- for the same watch would collide and wrongly skip the one-time `isAdmin` fetch.
         self.is_admin: dict[str, bool] = {}
+        # Per-watch battery reference for the charging fallback (see `_infer_charging`).
+        self._charge_ref: dict[str, dict[str, Any]] = {}
         # Resolve user options once: `options_update_listener` reloads the entry (rebuilding
         # this coordinator) on every options change, so a single resolution here is always
         # current. `resolve()` snaps the scan interval to a supported preset internally.
@@ -1022,7 +1024,7 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
             self.battery = self.device.get("watch_battery", -1)
             battery_ms = self._to_epoch_ms(self.device.get("watch_battery_tm"))
             self.battery_time = self._fix_time_iso(battery_ms // 1000) if battery_ms else None
-            self.is_charging = self.device.get("watch_charging", False)
+            self.is_charging = self._infer_charging(wuid, self.battery, battery_ms, bool(self.device.get("watch_charging", False)))
             self.get_location()
 
             # NOTE: `is_safezone` is intentionally INVERTED relative to its name -- it feeds a
@@ -1165,6 +1167,42 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         ):
             self.device["tm"] = watch_last_location["tm"]
         return responded
+
+    # Minimum rise in battery percent between two readings that counts as charging. One point
+    # is left out on purpose: a cold watch warming up can report +1 without a charger.
+    CHARGE_RISE_MIN = 2
+
+    def _infer_charging(self, wuid: str, battery: int, battery_ms: int | None, cloud: bool) -> bool:
+        """Return whether the watch is charging.
+
+        The cloud's `isCharging` is trusted when it says True, but several models (e.g. X6S)
+        always report False, even on the charger (Ludy87/xplora_watch#418). As a fallback the
+        battery trend between two *different* readings decides: a rise of at least
+        `CHARGE_RISE_MIN` points means charging, a drop or a full battery means not charging,
+        anything in between keeps the last decision. The reference reading only moves when a
+        decision is made, so slow +1 steps still add up.
+        """
+        ref = self._charge_ref.get(wuid)
+        if cloud:
+            if battery >= 0 and battery_ms:
+                self._charge_ref[wuid] = {"level": battery, "tm": battery_ms, "charging": True}
+            return True
+        if battery < 0 or not battery_ms:
+            return bool(ref and ref["charging"])
+        if ref is None:
+            self._charge_ref[wuid] = {"level": battery, "tm": battery_ms, "charging": False}
+            return False
+        if battery_ms <= ref["tm"]:
+            return ref["charging"]  # same (or older) reading -> nothing new to judge.
+        rise = battery - ref["level"]
+        if battery >= 100 or rise < 0:
+            charging = False
+        elif rise >= self.CHARGE_RISE_MIN:
+            charging = True
+        else:
+            return ref["charging"]
+        self._charge_ref[wuid] = {"level": battery, "tm": battery_ms, "charging": charging}
+        return charging
 
     @staticmethod
     def _fix_time_iso(epoch: Any) -> str | None:

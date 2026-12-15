@@ -181,3 +181,53 @@ async def test_data_loop_battery_time_unknown_without_battery_tm(coordinator: Xp
     data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
 
     assert data[DEFAULT_WUID][ATTR_BATTERY_TIME] is None
+
+
+def test_infer_charging_from_battery_trend(coordinator: XploraDataUpdateCoordinator) -> None:
+    """Cloud says never charging (X6S): a rising battery reading still shows charging."""
+    w = DEFAULT_WUID
+    assert coordinator._infer_charging(w, 80, 1_000, False) is False  # first reading = reference
+    assert coordinator._infer_charging(w, 80, 1_000, False) is False  # same reading again
+    assert coordinator._infer_charging(w, 81, 2_000, False) is False  # +1 is noise
+    assert coordinator._infer_charging(w, 82, 3_000, False) is True  # +2 against the reference
+    assert coordinator._infer_charging(w, 83, 4_000, False) is True  # +1 keeps the decision
+    assert coordinator._infer_charging(w, 100, 5_000, False) is False  # full -> done
+    assert coordinator._infer_charging(w, 99, 6_000, False) is False  # dropping
+
+
+def test_infer_charging_drop_ends_charging(coordinator: XploraDataUpdateCoordinator) -> None:
+    """Unplugged: the first drop switches charging off again."""
+    w = DEFAULT_WUID
+    coordinator._infer_charging(w, 50, 1_000, False)
+    assert coordinator._infer_charging(w, 55, 2_000, False) is True
+    assert coordinator._infer_charging(w, 54, 3_000, False) is False
+
+
+def test_infer_charging_cloud_true_wins(coordinator: XploraDataUpdateCoordinator) -> None:
+    """A watch whose cloud does report charging keeps that value."""
+    assert coordinator._infer_charging(DEFAULT_WUID, 40, 1_000, True) is True
+
+
+def test_infer_charging_unknown_battery_keeps_last(coordinator: XploraDataUpdateCoordinator) -> None:
+    """No battery value (watch off) does not flip the state."""
+    w = DEFAULT_WUID
+    coordinator._infer_charging(w, 50, 1_000, False)
+    coordinator._infer_charging(w, 53, 2_000, False)
+    assert coordinator._infer_charging(w, -1, None, False) is True
+
+
+async def test_data_loop_charging_from_rising_battery(coordinator: XploraDataUpdateCoordinator, graphql_operations) -> None:
+    """End to end: two polls with a rising battery and isCharging=false give isCharging=True."""
+    payload = make_watch_last_locate_payload(battery=60)
+    payload["watchLastLocate"]["batteryTm"] = 1765593000000
+    payload["watchLastLocate"]["isCharging"] = False
+    graphql_operations["WatchLastLocate"] = {"data": payload}
+    await coordinator.controller.setDevices([DEFAULT_WUID])
+    data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
+    assert data[DEFAULT_WUID]["isCharging"] is False
+
+    payload["watchLastLocate"]["battery"] = 64
+    payload["watchLastLocate"]["batteryTm"] = 1765594800000
+    await coordinator.controller.setDevices([DEFAULT_WUID])
+    data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
+    assert data[DEFAULT_WUID]["isCharging"] is True
