@@ -24,6 +24,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .config import ResolvedOptions, resolve, resolve_language
 from .const import (
     API_KEY_MAPBOX,
+    CHAT_READ_FLAG_UNREAD,
     ATTR_BATTERY_TIME,
     ATTR_HISTORY_ADDR,
     ATTR_HISTORY_CITY,
@@ -921,6 +922,17 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         self.async_set_updated_data(self.data)
         return self.data
 
+    def _count_unread_incoming(self, chats: dict[str, Any]) -> int:
+        """Count the messages in `chats` that the watch sent and nobody has read yet."""
+        own = str(getattr(self, "user_id", "") or "")
+        return sum(
+            1
+            for item in chats.get("list") or []
+            if item.get("readFlag") == CHAT_READ_FLAG_UNREAD
+            and (sender := str((item.get("sender") or {}).get("id") or ""))
+            and sender != own
+        )
+
     def last_call(self, wuid: str) -> dict[str, Any] | None:
         """The most recent call event stashed for `wuid`, or None if none seen (ADR 0014)."""
         return self._last_call.get(wuid)
@@ -1074,6 +1086,10 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
             # Battery/charging/location/unread-count come from the `deviceList` call
             # `setDevices()` already made (see ISSUE-12), overlaid with the fresh fix above.
             self.unread_msg = self.device.get("unreadChatMessageCount", -1)
+            # deviceList often reports 0 although an incoming message is still unread. The fetched
+            # chat window is a lower bound (older unread messages may lie outside it), so take the larger.
+            if unread_in_chats := self._count_unread_incoming(chats):
+                self.unread_msg = max(self.unread_msg, unread_in_chats)
             self.battery = self.device.get("watch_battery", -1)
             battery_ms = self._to_epoch_ms(self.device.get("watch_battery_tm"))
             self.battery_time = self._fix_time_iso(battery_ms // 1000) if battery_ms else None

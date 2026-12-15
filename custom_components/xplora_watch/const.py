@@ -49,6 +49,9 @@ ATTR_SERVICE_REBOOT: Final = "reboot"
 ATTR_SERVICE_LOGOUT: Final = "logout"
 ATTR_SERVICE_MSG: Final = "message"
 ATTR_SERVICE_MSGID: Final = "message_id"
+# readFlag of an incoming chat message the guardian has not read yet. Not boolean: 2 is truthy but
+# means unread (seen on a live payload whose unread count was 1, same finding as the KakeW fork).
+CHAT_READ_FLAG_UNREAD: Final = 2
 # `user` is still surfaced as a per-watch state attribute (the account display name); it is no longer
 # a service selector -- services target HA devices (ADR 0003).
 ATTR_SERVICE_USER: Final = "user"

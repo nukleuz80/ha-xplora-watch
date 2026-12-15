@@ -115,10 +115,41 @@ async def test_press_update_refreshes_only_this_watch(
     """Pressing `update` calls the coordinator refresh for this watch only (same as `see`)."""
     button = _make_button(hass, mock_config_entry_phone, coordinator_with_data, BUTTON_UPDATE)
     coordinator_with_data.async_update_xplora_data = AsyncMock()
+    coordinator_with_data.async_refresh_notifications = AsyncMock()
 
     await button.async_press()
 
     coordinator_with_data.async_update_xplora_data.assert_awaited_once_with([DEFAULT_WUID])
+
+
+async def test_press_update_also_fetches_the_notification_feed(
+    hass: HomeAssistant,
+    mock_config_entry_phone: MockConfigEntry,
+    coordinator_with_data: XploraDataUpdateCoordinator,
+) -> None:
+    """Pressing `update` also fetches the notification feed, so a new call shows up right away."""
+    button = _make_button(hass, mock_config_entry_phone, coordinator_with_data, BUTTON_UPDATE)
+    coordinator_with_data.async_update_xplora_data = AsyncMock()
+    coordinator_with_data.async_refresh_notifications = AsyncMock()
+
+    await button.async_press()
+
+    coordinator_with_data.async_refresh_notifications.assert_awaited_once_with()
+
+
+async def test_press_update_ignores_a_notification_feed_failure(
+    hass: HomeAssistant,
+    mock_config_entry_phone: MockConfigEntry,
+    coordinator_with_data: XploraDataUpdateCoordinator,
+) -> None:
+    """A failing feed fetch after a successful status refresh does not fail the press."""
+    button = _make_button(hass, mock_config_entry_phone, coordinator_with_data, BUTTON_UPDATE)
+    coordinator_with_data.async_update_xplora_data = AsyncMock()
+    coordinator_with_data.async_refresh_notifications = AsyncMock(side_effect=RuntimeError("boom"))
+
+    await button.async_press()
+
+    assert coordinator_with_data.data[DEFAULT_WUID].get(ATTR_LAST_UPDATE_STATUS) != LAST_UPDATE_ERROR
 
 
 async def test_press_check_notifications_refreshes_the_feed(

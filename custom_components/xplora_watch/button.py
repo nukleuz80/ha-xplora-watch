@@ -168,7 +168,8 @@ class XploraButton(XploraBaseEntity, ButtonEntity):
         """Run the button's action for this watch (same effect as the matching service)."""
         key = self.entity_description.key
 
-        # `update` is a manual refresh of just this watch -- the same call the `see` service makes.
+        # `update` is a manual refresh of just this watch -- the same call the `see` service makes --
+        # followed by one fetch of the account's notification feed (calls, SOS, safe zones).
         if key == BUTTON_UPDATE:
             self._log.debug("Update (refresh) pressed for watch ...%s", self.watch_uid[25:])
             try:
@@ -176,6 +177,13 @@ class XploraButton(XploraBaseEntity, ButtonEntity):
             except Exception as err:  # noqa: BLE001 -- record the failure for the UI, then surface it
                 self._record_update_error()
                 raise HomeAssistantError(f"Update failed: {err}") from err
+            # Also fetch the account's notification feed, so a call, SOS or safe-zone event shows
+            # up right away instead of waiting for the next periodic poll. Best effort: the watch
+            # status above already succeeded, so a feed failure must not turn the press into an error.
+            try:
+                await self.coordinator.async_refresh_notifications()
+            except Exception as err:  # noqa: BLE001 -- the feed is secondary to the status refresh
+                self._log.debug("Notification refresh after update failed (ignored): %s", err)
             return
 
         # `refresh_functions` re-fetches alarms/silent times/safe zones on demand, bypassing the
