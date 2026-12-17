@@ -12,6 +12,9 @@
     }
   },
   "exceptions": {
+    "chat_media_invalid": { "message": "The chat attachment is invalid or too large." },
+    "chat_audio_encoder": { "message": "Home Assistant could not convert the recording to AMR audio." },
+    "chat_api_failed": { "message": "Xplora could not complete the chat action." },
     "not_guardian": {
       "message": "This account is not this watch's primary guardian, so it cannot {action}."
     },
