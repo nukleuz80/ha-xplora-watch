@@ -183,6 +183,26 @@ async def test_data_loop_battery_time_unknown_without_battery_tm(coordinator: Xp
     assert data[DEFAULT_WUID][ATTR_BATTERY_TIME] is None
 
 
+async def test_data_loop_survives_null_status(
+    coordinator: XploraDataUpdateCoordinator, graphql_operations, monkeypatch
+) -> None:
+    """A watch without a status (keys sent as null) must not break the whole refresh."""
+    locate = make_watch_last_locate_payload()
+    locate["watchLastLocate"] = dict.fromkeys(locate["watchLastLocate"])
+    graphql_operations["WatchLastLocate"] = {"data": locate}
+    await coordinator.controller.setDevices([DEFAULT_WUID])
+    monkeypatch.setattr(coordinator, "_count_unread_incoming", lambda chats: 2)
+    for key in ("watch_battery", "watch_battery_tm", "watch_charging", "unreadChatMessageCount", "rad", "lat", "lng", "tm"):
+        coordinator.controller.device[DEFAULT_WUID][key] = None
+    data = await coordinator.data_loop([DEFAULT_WUID], message_limit=10, remove_message=False)
+
+    entry = data[DEFAULT_WUID]
+    assert entry["battery"] is None
+    assert entry["isCharging"] is None
+    assert entry["unreadMsg"] == 2
+    assert entry["location_accuracy"] == -1
+
+
 def test_infer_charging_from_battery_trend(coordinator: XploraDataUpdateCoordinator) -> None:
     """Cloud says never charging (X6S): a rising battery reading still shows charging."""
     w = DEFAULT_WUID

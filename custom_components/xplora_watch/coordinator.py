@@ -1085,12 +1085,15 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
 
             # Battery/charging/location/unread-count come from the `deviceList` call
             # `setDevices()` already made (see ISSUE-12), overlaid with the fresh fix above.
-            self.unread_msg = self.device.get("unreadChatMessageCount", -1)
+            # The cloud may send a key with null, e.g. while it has no status of the watch.
+            unread = self.device.get("unreadChatMessageCount")
+            self.unread_msg = -1 if unread is None else unread
             # deviceList often reports 0 although an incoming message is still unread. The fetched
             # chat window is a lower bound (older unread messages may lie outside it), so take the larger.
             if unread_in_chats := self._count_unread_incoming(chats):
                 self.unread_msg = max(self.unread_msg, unread_in_chats)
-            self.battery = self.device.get("watch_battery", -1)
+            battery = self.device.get("watch_battery")
+            self.battery = -1 if battery is None else battery
             battery_ms = self._to_epoch_ms(self.device.get("watch_battery_tm"))
             self.battery_time = self._fix_time_iso(battery_ms // 1000) if battery_ms else None
             self.is_charging = self._infer_charging(wuid, self.battery, battery_ms, bool(self.device.get("watch_charging", False)))
@@ -1395,7 +1398,8 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         self.lat = float(self.device.get(ATTR_TRACKER_LAT, 0.0)) if self.device.get(ATTR_TRACKER_LAT, None) else None
         self.lng = float(self.device.get(ATTR_TRACKER_LNG, 0.0)) if self.device.get(ATTR_TRACKER_LNG, None) else None
         self.poi = self.device.get(ATTR_TRACKER_POI, None)
-        self.location_accuracy = self.device.get(ATTR_TRACKER_RAD, -1)
+        accuracy = self.device.get(ATTR_TRACKER_RAD)
+        self.location_accuracy = -1 if accuracy is None else accuracy
         self.locate_type = self.device.get("locateType", LocationType.UNKNOWN.value)
         # The shown position's age is the WATCH's own fix time, not our poll time (ADR 0007): expose
         # the raw `tm` (epoch seconds) as an ISO-8601 UTC string the device_tracker/cards render as a
