@@ -159,32 +159,30 @@ async def test_functions_interval_skips_until_due(hass: HomeAssistant) -> None:
     assert all(counts[op] == 2 for op in FUNCTION_OPS), counts
 
 
-async def test_functions_fetch_timestamps_persist_across_restart(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
-    """A restart (fresh coordinator, same entry) restores the timestamps and skips the seed fetch.
+async def test_restart_loads_the_lists_once(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
+    """A restart or reload fetches the lists once, although the persisted timestamps are recent.
 
-    Without persistence the in-memory `_last_functions_fetch` starts empty on every HA start, so the
-    one-time seed re-fired each restart -- an Alarms/SafeZones/SlientTimes call per watch even with
-    the functions interval OFF. The `hass_storage` fixture keeps the `.storage` blob alive across the
-    two coordinator builds, simulating the restart.
+    The lists only live in memory. Skipping the fetch after a restart left the alarm and silent
+    time sensors empty until the functions interval passed (or for good with the interval OFF).
     """
     counts = {op: 0 for op in FUNCTION_OPS}
     entry = _entry(hass, SCAN_INTERVAL_OFF)
     coord, mocked = await _counting_coordinator(hass, entry, counts)
     try:
-        await coord.async_update_xplora_data()  # first start: seeds once + persists the timestamps
+        await coord.async_update_xplora_data()
         assert all(counts[op] == 1 for op in FUNCTION_OPS), counts
 
-        # Simulate an HA restart: a brand-new coordinator for the same entry must restore the
-        # persisted timestamps from `.storage` (so `first_time` is False) and -- with the interval
-        # OFF -- issue NO further functions calls.
         coord2 = XploraDataUpdateCoordinator(hass, entry)
         await coord2.init(session=aiohttp_client.async_get_clientsession(hass))
         assert coord2._last_functions_fetch, "functions-fetch timestamps should be restored from storage"
+        data = await coord2.async_update_xplora_data()
         await coord2.async_update_xplora_data()
     finally:
         mocked.stop()
 
-    assert all(counts[op] == 1 for op in FUNCTION_OPS), counts
+    assert all(counts[op] == 2 for op in FUNCTION_OPS), counts
+    assert data[DEFAULT_WUID]["alarm"]
+    assert data[DEFAULT_WUID]["silent"]
 
 
 async def test_refresh_functions_forces_fetch_when_off(hass: HomeAssistant) -> None:

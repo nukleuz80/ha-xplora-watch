@@ -185,6 +185,9 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         # used by the separate functions-poll interval to decide when a refresh is due. Empty
         # until the first fetch; OFF means it is only ever populated by an on-demand refresh.
         self._last_functions_fetch: dict[str, datetime] = {}
+        # Watches whose lists this instance has fetched. The timestamps above survive a
+        # restart, the lists themselves do not.
+        self._functions_loaded: set[str] = set()
         # Persisted-session store (HA `.storage`): the Xplora token lives ~35 days but is held
         # only in memory, so without this every restart spends a fresh login. We cache the token
         # blob here and reload it on `set_controller` so a restart within the token's life makes
@@ -641,10 +644,10 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
         #   1. Don't fetch a data set whose consuming entities are all disabled -- it would be
         #      useless (they are disabled-by-default entities). Each set is gated on its OWN
         #      consumer, so enabling just the alarms sensor fetches only `Alarms`.
-        #   2. Otherwise honor the functions-poll interval, seeding a never-fetched watch once so
-        #      its sensors aren't empty when first enabled.
+        #   2. Otherwise honor the functions-poll interval, but load each watch once after start
+        #      or reload so its sensors aren't empty (the lists are only kept in memory).
         # An explicit on-demand refresh (`force_functions`) fetches every set, bypassing both rules.
-        first_time = any(wuid not in self._last_functions_fetch for wuid in candidate)
+        first_time = any(wuid not in self._functions_loaded for wuid in candidate)
         due = first_time or self._functions_fetch_due(candidate)
         if force_functions:
             functions = ALL_WATCH_FUNCTIONS
@@ -696,6 +699,7 @@ class XploraDataUpdateCoordinator(DataUpdateCoordinator):
             now = datetime.now()
             for wuid in wuids:
                 self._last_functions_fetch[wuid] = now
+                self._functions_loaded.add(wuid)
             await self._persist_functions_fetch()
 
         # `setDevices` just refreshed `deviceList`, which carries each watch's `guardianType`;
